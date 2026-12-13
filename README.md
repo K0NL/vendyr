@@ -4,6 +4,8 @@
 
 # Vendyr
 
+Fuck Crunchyroll
+
 A desktop episode downloader for **HIDIVE** and **Crunchyroll**, written in
 Rust with a Slint GUI. Search for a series, tick the episodes you want, and it
 pulls the DASH streams and muxes each one into a tagged MKV.
