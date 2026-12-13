@@ -1,6 +1,6 @@
 [package]
 name = "vendyr"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 description = "HIDIVE and Crunchyroll episode downloader: DASH + Widevine + FFmpeg, output MKV"
 
