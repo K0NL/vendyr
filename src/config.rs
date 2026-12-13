@@ -96,6 +96,9 @@ pub struct Config {
     pub torrent_port_forward: bool,
     /// The search plugin last used, by its file name.
     pub torrent_plugin: String,
+    /// Windows has been told that this program opens magnet links and
+    /// .torrent files (see links.rs).
+    pub torrent_links: bool,
 }
 
 impl Config {
@@ -162,6 +165,7 @@ impl Default for Config {
             torrent_seed: true,
             torrent_port_forward: true,
             torrent_plugin: String::new(),
+            torrent_links: false,
         }
     }
 }

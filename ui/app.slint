@@ -705,6 +705,9 @@ export component AppWindow inherits Window {
     in-out property <int>    t-up-index;
     in-out property <bool>   t-seed: true;
     in-out property <bool>   t-forward: true;
+    in-out property <bool>   t-links;            // Windows opens magnet links with this program
+    in property <string>     t-links-note;
+    in property <bool>       t-links-other;      // ...but is set to another one
 
     callback t-plugin-changed(int);
     callback t-cat-changed(int);
@@ -724,6 +727,8 @@ export component AppWindow inherits Window {
     callback t-net-changed(int);
     callback t-options-changed;
     callback t-browse-folder;
+    callback t-links-toggled;
+    callback t-open-default-apps;
 
     property <bool> crunchyroll: root.service == 1;
     property <bool> torrents: root.service == 2;
@@ -2244,6 +2249,36 @@ export component AppWindow inherits Window {
                                     InfoBubble {
                                         tip: "On: a finished torrent keeps uploading to other peers while Vendyr is open. Off: it is paused as soon as the files you chose are complete.";
                                     }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Toggle {
+                                    text: "Open magnet links with Vendyr";
+                                    checked <=> root.t-links;
+                                    toggled => { root.t-links-toggled(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "Tells Windows that Vendyr opens magnet links and .torrent files, for your account only. Clicking one in a browser then opens Vendyr on that torrent's files, in the window that is already open if there is one. Turning it off puts back whatever opened magnet links before.";
+                                    }
+                                }
+                            }
+                            if root.t-links-note != "": Text {
+                                text: root.t-links-note;
+                                color: root.t-links-other ? Theme.red : Theme.fg-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            if root.t-links-other: HorizontalLayout {
+                                alignment: start;
+                                GhostButton {
+                                    text: "Open Default apps";
+                                    width: 136px;
+                                    clicked => { root.t-open-default-apps(); }
                                 }
                             }
                         }

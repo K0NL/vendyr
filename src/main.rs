@@ -30,6 +30,7 @@ mod gui;
 mod hidive_api;
 mod hidive_auth;
 mod http;
+mod links;
 mod mpd;
 mod mux;
 mod naming;
@@ -125,8 +126,24 @@ fn main() {
     }
 
     // No arguments (or an explicit --gui) opens the window instead of the CLI.
-    if args.is_empty() || args.iter().any(|a| a == "--gui") {
-        if let Err(e) = gui::run_gui() {
+    // So does a torrent to open: a magnet link clicked in a browser, a
+    // .torrent file opened from Explorer.
+    let link = links::link_argument(&args);
+    if args.is_empty() || args.iter().any(|a| a == "--gui") || link.is_some() {
+        // One window takes links for this profile. With one already open, a
+        // link goes to it and this copy leaves: two would fight over the
+        // torrents.
+        let window = links::claim_window();
+        match (&link, &window) {
+            (Some(link), None) => {
+                if links::hand_over(link).is_ok() {
+                    return;
+                }
+            }
+            (_, Some(_)) => links::forget_handed_over(),
+            (None, None) => {}
+        }
+        if let Err(e) = gui::run_gui(link, window) {
             eprintln!("gui error: {e}");
             std::process::exit(1);
         }

@@ -16,7 +16,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use crate::config::{self, Config};
 use crate::gui::{AppWindow, TorrentFile, TorrentHit, TorrentRow};
 use crate::torrents::{self, Finder, Manager, Net, Pick, Snapshot};
-use crate::{native, runlog};
+use crate::{links, native, runlog};
 
 /// How long a passing message keeps the dock's line.
 const MESSAGE_FOR: Duration = Duration::from_secs(8);
@@ -100,6 +100,14 @@ fn show_options(ui: &AppWindow, cfg: &Config) {
     ui.set_t_up_index(torrents::limit_index(cfg.torrent_up_kib) as i32);
     ui.set_t_seed(cfg.torrent_seed);
     ui.set_t_forward(cfg.torrent_port_forward);
+}
+
+/// The switch for opening links, as Windows has it right now.
+fn show_links(ui: &AppWindow) {
+    let status = links::status();
+    ui.set_t_links(status.ours);
+    ui.set_t_links_note(if status.ours { status.note() } else { String::new() }.into());
+    ui.set_t_links_other(status.ours && status.other_choice);
 }
 
 fn show_plugins(ui: &AppWindow, view: &View) {
@@ -408,6 +416,14 @@ pub fn search(ui: &AppWindow, view: &Arc<View>, query: &str) {
     });
 }
 
+/// Opens a torrent that came from outside the window: a link clicked in a
+/// browser, a .torrent file opened from Explorer.
+pub fn open_link(ui: &AppWindow, view: &Arc<View>, source: String) {
+    runlog::line("torrent link opened from outside");
+    ui.set_search_text(source.as_str().into());
+    open(ui, view, source, String::new());
+}
+
 /// Reads a torrent's details and lists its files to choose from. `name`: what
 /// to call it while the details are on their way.
 fn open(ui: &AppWindow, view: &Arc<View>, source: String, name: String) {
@@ -552,6 +568,11 @@ pub fn init(ui: &AppWindow, view: &Arc<View>) {
     let cfg = Config::load();
     ui.set_t_limit_model(strings(torrents::LIMITS.iter().map(|(_, l)| l.to_string())));
     show_options(ui, &cfg);
+    // the folder may have moved since Windows was told where Vendyr is
+    if cfg.torrent_links {
+        links::keep_registered();
+    }
+    show_links(ui);
     view.state().finder.reload(&cfg.torrent_plugin);
     show_plugins(ui, view);
     show_pick(ui, view);
@@ -720,6 +741,26 @@ pub fn init(ui: &AppWindow, view: &Arc<View>) {
         });
     }
     ui.on_t_options_changed(hook(save_options));
+    ui.on_t_links_toggled(hook(|ui, view| {
+        let on = ui.get_t_links();
+        match links::set_registered(on) {
+            Ok(()) => {
+                config::update(move |c| c.torrent_links = on);
+                runlog::line(if on { "magnet links: opened with Vendyr" } else { "magnet links: no longer opened with Vendyr" });
+                view.say(if on { "Windows now opens magnet links with Vendyr." } else { "Vendyr no longer opens magnet links." });
+            }
+            Err(e) => view.say(format!("Couldn\u{2019}t change it: {e}")),
+        }
+        show_links(ui);
+        refresh(ui, view);
+    }));
+    ui.on_t_open_default_apps(hook(|ui, view| {
+        // Windows' own page for choosing what opens what
+        if std::process::Command::new("explorer").arg("ms-settings:defaultapps").spawn().is_err() {
+            view.say("Open Settings > Apps > Default apps, and choose Vendyr for magnet.");
+            refresh(ui, view);
+        }
+    }));
     ui.on_t_browse_folder(hook(|ui, view| {
         if let Some(dir) = native::pick_folder("Where should torrents be saved?") {
             ui.set_t_folder(dir.into());
@@ -736,6 +777,7 @@ pub fn enter(ui: &AppWindow, view: &Arc<View>) {
     ui.set_connecting(false);
     view.state().finder.reload(&cfg.torrent_plugin);
     show_plugins(ui, view);
+    show_links(ui);
     refresh(ui, view);
 }
 

@@ -147,6 +147,13 @@ Sylarys unchanged:
   forwarded port and listens on it, so peers can connect in.
 - **Speed limits** for download and upload, and whether finished torrents
   **keep sharing** while Vendyr is open.
+- **Magnet links from your browser.** **Open magnet links with Vendyr**, under
+  **Torrents** in the settings, tells Windows that Vendyr opens magnet links
+  and `.torrent` files, for your account only. Clicking one then opens Vendyr
+  on that torrent's files, in the window that is already open if there is
+  one. If Windows is set to open them with another app, the settings say so
+  and **Open Default apps** takes you to where that is changed. Switching it
+  off puts back whatever opened magnet links before.
 
 A finished torrent raises the same notification a finished queue does.
 
@@ -199,7 +206,7 @@ make way for two of its own:
 | Section | What is in it |
 |---|---|
 | **Torrent network** | The adapter torrents are held to, what is carrying them right now, port forwarding |
-| **Torrents** | Save-to folder (default: `Torrents` in the output folder), download and upload limits, keep sharing |
+| **Torrents** | Save-to folder (default: `Torrents` in the output folder), download and upload limits, keep sharing, open magnet links with Vendyr |
 
 A relative save-to folder such as `downloads` means beside the program.
 A change made while a queue is running applies from the next episode on.
@@ -258,6 +265,8 @@ vendyr --torrent <magnet|link|file|hash>       download a torrent
     --files 0,2,5       only these files, by the numbers --torrent-info shows
     --to <folder>       save here instead of the torrents folder
 vendyr --torrent-info <magnet|link|file|hash>  list a torrent's files
+vendyr --open <magnet|link|file|hash>          open the window on its files
+vendyr <magnet link or .torrent file>          the same, as Windows starts it
 vendyr --torrent-search <words>                search with a plugin
     --plugin <name>     which plugin (default: the first)
     --category <name>   one of the plugin's categories (default: all)
@@ -308,6 +317,7 @@ All beside the executable:
 | `cdms/` | The unpacked device files |
 | `torrents/` | The torrent list, resume data and DHT nodes |
 | `plugins/` | The search plugins you add |
+| `window.lock`, `open-links.txt` | Mark the open window, and pass it a link clicked while it is open |
 
 Setting `VENDYR_HOME` puts them somewhere else.
 

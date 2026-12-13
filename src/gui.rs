@@ -28,7 +28,7 @@ use crate::cr_api::{self, UrlType};
 use crate::hidive_auth::HidiveAuth;
 use crate::progress::{self, GuiEvent};
 use crate::queue::{self, NewItem, Queue, Service, State};
-use crate::{cdms, cr_auth, crunchy, dates, hidive_api, http, mux, naming, native, runlog, torrent_view, update};
+use crate::{cdms, cr_auth, crunchy, dates, hidive_api, http, links, mux, naming, native, runlog, torrent_view, update};
 
 // ---------------------------------------------------------------------------
 // What the dropdowns offer
@@ -1648,7 +1648,23 @@ fn last_search(cfg: &Config, service: Service) -> &str {
     }
 }
 
-pub fn run_gui() -> Result<(), slint::PlatformError> {
+/// Shows the Torrents section, if it is not on show, and opens a torrent
+/// that came from outside the window in it.
+fn open_torrent_link(ui: &AppWindow, sh: &Shared, link: String) {
+    if !sh.torrents.is_active() {
+        // whatever was on its way for the source left behind is no longer wanted
+        sh.bump_listing();
+        sh.searching.fetch_add(1, Ordering::SeqCst);
+        ui.set_service(2);
+        torrent_view::enter(ui, &sh.torrents);
+    }
+    torrent_view::open_link(ui, &sh.torrents, link);
+}
+
+/// `open`: a torrent to open straight away (the program was started with
+/// one). `window`: the lock that makes this the window links are handed to;
+/// None when another window already is.
+pub fn run_gui(open: Option<String>, window: Option<std::fs::File>) -> Result<(), slint::PlatformError> {
     // Tests: VENDYR_TEST_BACKGROUND=1 opens the window behind the others and
     // leaves the keyboard with whatever had it.
     let mut step_back = std::env::var_os("VENDYR_TEST_BACKGROUND").map(|_| native::foreground_window());
@@ -1716,6 +1732,9 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
         ui.set_service(2);
         torrent_view::enter(&ui, &sh.torrents);
     }
+    if let Some(link) = open {
+        open_torrent_link(&ui, &sh, link);
+    }
 
     // ---- pipeline events, the queue, and the speed ----
     let (tx, mut rx) = mpsc::unbounded_channel::<GuiEvent>();
@@ -1725,6 +1744,8 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let sh = Arc::clone(&sh);
         let mut view = RunView::default();
+        let takes_links = window.is_some();
+        let mut links_checked = Instant::now();
         timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(previous) = step_back {
@@ -1742,6 +1763,20 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
                 view.measure(&ui, sh.queue.waiting());
             }
             torrent_view::tick(&ui, &sh.torrents);
+            // a link clicked while this window is open arrives here
+            if takes_links && links_checked.elapsed() >= Duration::from_millis(300) {
+                links_checked = Instant::now();
+                let handed = links::take_handed_over();
+                if !handed.is_empty() {
+                    // several at once: the last one is the one on show
+                    for link in handed {
+                        open_torrent_link(&ui, &sh, link);
+                    }
+                    if step_back.is_none() && std::env::var_os("VENDYR_TEST_BACKGROUND").is_none() {
+                        native::come_forward();
+                    }
+                }
+            }
         });
     }
 
@@ -2347,6 +2382,7 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
     drop(timer);
     // pauses every torrent and saves where each one is
     sh.torrents.shutdown();
+    drop(window);
     runtime.shutdown_background();
     result
 }

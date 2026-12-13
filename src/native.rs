@@ -405,6 +405,37 @@ pub fn step_back(_previous: usize) -> bool {
     true
 }
 
+/// Brings this program's window to the front, restoring it if it is
+/// minimised. Windows may refuse to switch windows on the user; then the
+/// taskbar button is lit instead.
+#[cfg(windows)]
+pub fn come_forward() {
+    extern "system" {
+        fn IsIconic(hwnd: shell::Hwnd) -> i32;
+        fn ShowWindow(hwnd: shell::Hwnd, how: i32) -> i32;
+        fn SetForegroundWindow(hwnd: shell::Hwnd) -> i32;
+    }
+    let Some(ours) = shell::main_window() else { return };
+    unsafe {
+        if IsIconic(ours) != 0 {
+            ShowWindow(ours, 9); // SW_RESTORE
+        }
+        if SetForegroundWindow(ours) == 0 || shell::GetForegroundWindow() != ours {
+            let info = shell::FlashInfo {
+                size: std::mem::size_of::<shell::FlashInfo>() as u32,
+                hwnd: ours,
+                flags: 0x2 | 0xC, // the taskbar button, until the window is brought forward
+                count: 0,
+                timeout: 0,
+            };
+            shell::FlashWindowEx(&info);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn come_forward() {}
+
 /// Whether this program's window is the one the user is looking at.
 #[cfg(windows)]
 pub fn window_in_front() -> bool {

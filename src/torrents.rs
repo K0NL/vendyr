@@ -927,6 +927,8 @@ pub fn print_help() {
     println!("      --files 0,2,5       only these files, by the numbers --torrent-info shows\n");
     println!("      --to <folder>       save here instead of the torrents folder\n");
     println!("  --torrent-info <magnet|link|file|hash>  list a torrent's files\n");
+    println!("  --open <magnet|link|file|hash>  open the window on that torrent's files\n");
+    println!("      (a magnet link or a .torrent file alone does the same)\n");
     println!("  --torrent-search <words>  search with a plugin from the plugins folder\n");
     println!("      --plugin <name>     which plugin (default: the first)\n");
     println!("      --category <name>   one of the plugin's categories (default: all)\n");
