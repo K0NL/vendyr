@@ -166,6 +166,12 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     }
 
     let mut cfg = config::load();
+    // The device files are inside the program. A copy that has only ever been
+    // run from the command line has none on disk yet, so write them out here
+    // as the window does when it opens.
+    if cdms::list_bundled().is_empty() {
+        cdms::ensure_bundled();
+    }
     let http = http::build_client();
     let mut auth = hidive_auth::HidiveAuth::new(&cfg, http.clone());
 
