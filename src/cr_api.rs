@@ -306,6 +306,9 @@ pub struct EpisodeListing {
     pub title: String,
     /// Length in seconds, zero when the listing does not say.
     pub duration_secs: u32,
+    /// When subscribers can first watch it, as an ISO date and time; blank
+    /// when the listing does not say.
+    pub available_from: String,
     pub season_number: i64,
     pub episode_number: i64,
     pub series_title: String,
@@ -432,10 +435,18 @@ pub async fn get_season_episodes(auth: &AuthClient, season_id: &str) -> Result<V
             .map(|ms| (ms / 1000) as u32)
             .unwrap_or(0);
 
+        let available_from = meta
+            .get("premium_available_date")
+            .or_else(|| item.get("premium_available_date"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
         out.push(EpisodeListing {
             id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             title,
             duration_secs,
+            available_from,
             season_number: season_num,
             episode_number: ep_num,
             series_title,
@@ -492,38 +503,146 @@ async fn get_value(auth: &AuthClient, url: &str, what: &str) -> Result<serde_jso
     serde_json::from_str(&text).map_err(|e| format!("bad {what} response: {e}"))
 }
 
-/// Search series by name. Returns (series id, title) pairs, best match first.
-pub async fn search_series(auth: &AuthClient, query: &str) -> Result<Vec<(String, String)>, String> {
+/// One series, with what is needed to show it.
+#[derive(Debug, Clone, Default)]
+pub struct SeriesCard {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// Address of the tall artwork at about the width asked for; blank if none.
+    pub poster_tall: String,
+    /// The wide artwork, small enough for a list row.
+    pub thumb_wide: String,
+    /// The wide artwork, large enough to sit behind a header.
+    pub poster_wide: String,
+    pub year: Option<i64>,
+    pub seasons: Option<i64>,
+    pub episodes: Option<i64>,
+}
+
+/// The address of one kind of artwork ("poster_tall", "poster_wide") at the
+/// smallest size that is at least `min_width` across, or the largest there is.
+fn image_url(item: &serde_json::Value, kind: &str, min_width: u64) -> String {
+    let sizes = item
+        .get("images")
+        .and_then(|i| i.get(kind))
+        .and_then(|k| k.get(0))
+        .and_then(|s| s.as_array());
+    let Some(sizes) = sizes else { return String::new() };
+    let width = |s: &serde_json::Value| s.get("width").and_then(|w| w.as_u64()).unwrap_or(0);
+    let mut sorted: Vec<&serde_json::Value> = sizes.iter().collect();
+    sorted.sort_by_key(|s| width(s));
+    sorted
+        .iter()
+        .find(|s| width(s) >= min_width)
+        .or(sorted.last())
+        .and_then(|s| s.get("source"))
+        .and_then(|u| u.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn series_card(item: &serde_json::Value) -> Option<SeriesCard> {
+    let id = item.get("id").and_then(|v| v.as_str()).filter(|id| !id.is_empty())?;
+    // a search item keeps its counts under series_metadata; a series
+    // looked up by id carries them itself
+    let meta = item.get("series_metadata").unwrap_or(item);
+    let number = |key: &str| meta.get(key).and_then(|v| v.as_i64()).filter(|n| *n > 0);
+    Some(SeriesCard {
+        id: id.to_string(),
+        title: item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        description: item.get("description").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        poster_tall: image_url(item, "poster_tall", 240),
+        thumb_wide: image_url(item, "poster_wide", 320),
+        poster_wide: image_url(item, "poster_wide", 800),
+        year: number("series_launch_year"),
+        seasons: number("season_count"),
+        episodes: number("episode_count"),
+    })
+}
+
+/// Search series by name, best match first, with artwork and descriptions.
+pub async fn search_series_cards(auth: &AuthClient, query: &str) -> Result<Vec<SeriesCard>, String> {
     let url = format!(
         "https://www.crunchyroll.com/content/v2/discover/search?q={}&n=20&type=series&locale=en-US",
         urlencoding::encode(query)
     );
     let value = get_value(auth, &url, "search").await?;
-    let mut out = Vec::new();
+    let mut out: Vec<SeriesCard> = Vec::new();
     for group in value.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
         for item in group.get("items").and_then(|i| i.as_array()).into_iter().flatten() {
-            let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let is_series = item.get("type").and_then(|v| v.as_str()).map_or(true, |t| t == "series");
-            if is_series && !id.is_empty() && !out.iter().any(|(seen, _)| seen == id) {
-                out.push((id.to_string(), title.to_string()));
+            if let Some(card) = series_card(item).filter(|_| is_series) {
+                if !out.iter().any(|seen| seen.id == card.id) {
+                    out.push(card);
+                }
             }
         }
     }
     Ok(out)
 }
 
-/// A series' title, for a series reached by link rather than by search.
-pub async fn get_series_title(auth: &AuthClient, series_id: &str) -> Result<String, String> {
+/// One series looked up by id, for a series reached by link rather than search.
+pub async fn get_series_card(auth: &AuthClient, series_id: &str) -> Result<SeriesCard, String> {
     let url = format!("https://www.crunchyroll.com/content/v2/cms/series/{series_id}?locale=en-US");
     let value = get_value(auth, &url, "series lookup").await?;
     value
         .get("data")
         .and_then(|d| d.get(0))
-        .and_then(|s| s.get("title"))
-        .and_then(|t| t.as_str())
-        .map(str::to_string)
+        .and_then(series_card)
         .ok_or_else(|| format!("no series found for {series_id}"))
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    fn item() -> serde_json::Value {
+        serde_json::json!({
+            "id": "GG5H5XQX4",
+            "title": " A Show ",
+            "description": "About things.",
+            "type": "series",
+            "series_metadata": {"episode_count": 38, "season_count": 2, "series_launch_year": 2023},
+            "images": {
+                "poster_tall": [[
+                    {"width": 60, "height": 90, "source": "tall-60"},
+                    {"width": 240, "height": 360, "source": "tall-240"},
+                    {"width": 480, "height": 720, "source": "tall-480"}
+                ]],
+                "poster_wide": [[
+                    {"width": 1920, "height": 1080, "source": "wide-1920"},
+                    {"width": 320, "height": 180, "source": "wide-320"},
+                    {"width": 800, "height": 450, "source": "wide-800"}
+                ]]
+            }
+        })
+    }
+
+    #[test]
+    fn a_series_becomes_a_card_with_artwork_at_sensible_sizes() {
+        let card = series_card(&item()).expect("a card");
+        assert_eq!(card.id, "GG5H5XQX4");
+        assert_eq!(card.title, "A Show");
+        assert_eq!(card.poster_tall, "tall-240");
+        assert_eq!(card.thumb_wide, "wide-320", "the smallest that is wide enough, whatever the order");
+        assert_eq!(card.poster_wide, "wide-800");
+        assert_eq!((card.year, card.seasons, card.episodes), (Some(2023), Some(2), Some(38)));
+    }
+
+    #[test]
+    fn artwork_smaller_than_asked_for_is_better_than_none() {
+        assert_eq!(image_url(&item(), "poster_tall", 5000), "tall-480");
+        assert_eq!(image_url(&item(), "promo_image", 100), "");
+    }
+
+    #[test]
+    fn an_item_without_an_id_is_not_a_series() {
+        assert!(series_card(&serde_json::json!({"title": "x"})).is_none());
+        let bare = series_card(&serde_json::json!({"id": "G1", "season_count": 3})).expect("a card");
+        assert_eq!((bare.seasons, bare.year), (Some(3), None));
+        assert_eq!(bare.poster_tall, "");
+    }
 }
 
 // ---------------------------------------------------------------------------

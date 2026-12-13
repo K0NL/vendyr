@@ -45,9 +45,21 @@ episode metadata.
 
 ### Shared by both services
 
-- **Name search**, then seasons and episodes in a list you tick from.
-  Everything starts ticked except episodes already in your output folder,
-  which are unticked and badged **On disk**.
+- **Name search with artwork.** Results show each series' picture, and the
+  one you pick opens with its poster, a line of facts and its description.
+- **Seasons and episodes in a list you tick from.** Everything starts ticked
+  except episodes already in your output folder, badged **On disk**, and
+  episodes listed ahead of their release, which are greyed out with the day
+  they arrive and cannot be picked.
+- **One queue for everything.** **Add to queue** puts the ticked episodes in
+  a queue that takes episodes from any number of series and from both
+  services, and can be added to while it runs. **Download** adds what is
+  ticked and starts. The **Queue** tab lists what is waiting, running, done
+  or failed, and lets you take entries out.
+- **One naming pattern, and folders if you want them.** Every file from
+  either service follows the same pattern, `Series - S01E01 - Title` by
+  default, with two other ready-made ones and room to write your own. Files
+  can be sorted into a folder per series, or series then season.
 - **Two audio languages and two subtitle languages**, or **All dubs** to take
   every audio track an episode has.
 - **MKV or MP4**, a **name tag** on the end of every filename, and optional
@@ -58,16 +70,20 @@ episode metadata.
 - **Background picture and dynamic theme**: any PNG, JPEG or WebP behind the
   window, with the interface's colours drawn from it if you like.
 - **A progress dock** showing the stage and percentage of the episode in
-  progress, with its top edge filling as the whole queue advances, and a
-  closing line that repeats anything worth knowing.
+  progress, the download speed and roughly how long the queue has left, with
+  its top edge filling as the whole queue advances and a closing line that
+  repeats anything worth knowing.
+- **A notification when the queue finishes**, if the window is not the one
+  in front, and the window opens where and how you left it.
 - **A run log**, `vendyr.log`, beside the program.
-- **An update check.** When the window opens it asks this project's GitLab
-  page for the latest release. If a newer one exists, a notice appears beside
-  the name at the top; clicking it opens the release page in your browser.
-  It is one request carrying the app's name and version and nothing else.
-  Nothing is downloaded or installed, and **Updates**, at the bottom of the
-  settings, has a **Check now** button and a switch to turn the check at
-  start off. The command-line mode never checks.
+- **An update check, and one-click updating.** When the window opens it asks
+  this project's GitLab page for the latest release: one request carrying
+  the app's name and version and nothing else. If a newer one exists, a
+  notice appears beside the name at the top. **Updates**, at the bottom of
+  the settings, then offers **Update now**, which fetches that release from
+  the same page, checks it against its published checksum, swaps it in and
+  restarts. Nothing is fetched until you press it. The section also has a
+  **Check now** button and a switch to turn the check at start off.
 
 ### Crunchyroll only
 
@@ -127,13 +143,19 @@ you make it.
 | Section | What is in it |
 |---|---|
 | **Source** | Resolution, audio and second audio, subtitles and second subtitles, All dubs |
-| **Output** | Save-to folder, container format, name tag |
+| **Output** | Save-to folder, container format, name tag, file-name pattern, folders |
 | **Encoding** | Video encoder (Copy by default) with quality, preset and bit depth; audio re-encode and bitrate |
 | **Appearance** | Background image, how far it is dimmed, dynamic theme |
-| **Advanced** | Decryption device, FFmpeg path, extra FFmpeg arguments, keep raw files |
-| **Updates** | Whether a newer release exists, Check now, and the check-at-start switch |
+| **Advanced** | Decryption device, FFmpeg path, extra FFmpeg arguments, keep raw files, the finish notification |
+| **Updates** | Whether a newer release exists, Update now, Check now, and the check-at-start switch |
 
 A relative save-to folder such as `downloads` means beside the program.
+A change made while a queue is running applies from the next episode on.
+
+A file-name pattern is built from `{series}`, `{season}`, `{episode}` and
+`{title}`, with season and episode written as two digits. A piece with nothing
+to put in it is left out along with its dash, so an episode whose series is
+not known is named `S01E01 - Title`.
 
 ## Command line
 
@@ -147,7 +169,11 @@ vendyr --download <query|vodId>         download one episode to MKV
 vendyr --probe <query|vodId>            run the DRM chain test and exit
 vendyr --hidive-login <email:password>  sign in and save the session
 vendyr --wvd <path>                     use a specific .wvd device
+vendyr --update [--force]               install the latest release over this copy
 ```
+
+`--update` does nothing when this copy is already the latest; `--force`
+installs the latest release regardless, which puts back a clean copy.
 
 ### Crunchyroll
 

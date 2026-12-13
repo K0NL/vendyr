@@ -10,7 +10,7 @@ use std::time::Instant;
 use crate::config::{self, Config};
 use crate::cr_api::{self, UrlType};
 use crate::http::normalize_locale;
-use crate::{cdms, chapters, cr_auth, cr_drm, decrypt, download, fonts, http, mpd, mux, progress, VERSION};
+use crate::{cdms, chapters, cr_auth, cr_drm, decrypt, download, fonts, http, mpd, mux, naming, progress, VERSION};
 
 /// How much of a decrypted track to decode when checking a content key.
 const VALIDATE_SECONDS: u32 = 5;
@@ -598,14 +598,17 @@ pub async fn process_episode(
 
     // 9. mux ------------------------------------------------------------------
     progress::check_cancel()?;
-    let base = format!(
-        "S{:02}E{:02} - {}",
-        meta.season_number,
-        meta.episode_number,
-        mux::sanitize_filename(&info.title)
-    );
+    let named = naming::Episode {
+        series: &meta.series_title,
+        season: meta.season_number,
+        episode: meta.episode_number,
+        title: &info.title,
+    };
+    let base = naming::stem(&cfg.name_template, &named);
+    let output_dir = output_dir.join(naming::folder(&cfg.folders, &named));
+    std::fs::create_dir_all(&output_dir).map_err(|e| format!("cannot create {}: {e}", output_dir.display()))?;
 
-    // Goes on the end so the leading SxxExx stays put: that prefix is what the
+    // Goes on the end so the start of the name stays put: that is what the
     // queue matches against to spot episodes already downloaded.
     let tag = mux::sanitize_filename(cfg.name_tag.trim());
     let tag = if tag.is_empty() {

@@ -115,6 +115,7 @@ async fn fetch_segment(
                     match resp.bytes().await {
                         Ok(bytes) => {
                             std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+                            progress::add_bytes(bytes.len() as u64);
                             return Ok(());
                         }
                         Err(e) => eprintln!("  segment read error: {e}"),

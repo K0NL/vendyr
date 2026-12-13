@@ -5783,10 +5783,11 @@ dependencies = [
 
 [[package]]
 name = "vendyr"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
+ "flate2",
  "fontdb",
  "image",
  "libc",
@@ -5794,6 +5795,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
  "thiserror 2.0.21",

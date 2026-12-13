@@ -1,6 +1,6 @@
 [package]
 name = "vendyr"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "HIDIVE and Crunchyroll episode downloader: DASH + Widevine + FFmpeg, output MKV"
 
@@ -19,6 +19,10 @@ base64 = "0.22"
 widevine = "0.1.0"
 # finds installed fonts by name, to embed the ones subtitles use
 fontdb = "0.24"
+# checks a downloaded update against its published checksum
+sha2 = "0.10"
+# unpacks a downloaded update
+flate2 = "1"
 # decodes a chosen background picture
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 

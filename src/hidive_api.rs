@@ -22,7 +22,33 @@ pub struct Series {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(rename = "longDescription", default)]
+    pub long_description: String,
+    /// The wide artwork, 16:9.
+    #[serde(rename = "coverUrl", default)]
+    pub cover_url: String,
+    /// The tall artwork, 3:4.
+    #[serde(rename = "posterUrl", default)]
+    pub poster_url: String,
+    #[serde(default)]
     pub seasons: Vec<SeriesSeason>,
+}
+
+/// One series from a search, with what is needed to show it.
+#[derive(Debug, Clone)]
+pub struct SeriesHit {
+    pub id: u64,
+    pub title: String,
+    pub description: String,
+    pub cover_url: String,
+    pub seasons: u32,
+}
+
+/// The same picture at another size. The image host resizes on request when
+/// the size is put where "original" sits in the address.
+pub fn sized(url: &str, width: u32, height: u32) -> String {
+    url.replacen("/original/", &format!("/{width}x{height}/"), 1)
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +67,41 @@ pub struct Episode {
     pub title: String,
     #[serde(default)]
     pub duration: u32,
+    /// "AVAILABLE", or "NOT_AVAILABLE" for an episode that is listed ahead
+    /// of its release.
+    #[serde(rename = "onlinePlayback", default)]
+    pub online_playback: String,
+    #[serde(rename = "computedReleases", default)]
+    pub computed_releases: Vec<ComputedRelease>,
+    #[serde(rename = "episodeInformation", default)]
+    pub episode_information: Option<EpisodeInformation>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ComputedRelease {
+    /// When the episode comes out, as an ISO date and time.
+    #[serde(default)]
+    pub date: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EpisodeInformation {
+    #[serde(rename = "seasonNumber", default)]
+    pub season_number: i64,
+    #[serde(rename = "episodeNumber", default)]
+    pub episode_number: i64,
+}
+
+impl Episode {
+    /// Whether the episode can be played yet, as far as the listing says.
+    pub fn is_released(&self) -> bool {
+        !self.online_playback.eq_ignore_ascii_case("NOT_AVAILABLE")
+    }
+
+    /// When an unreleased episode comes out, if the listing says.
+    pub fn release_date(&self) -> Option<&str> {
+        self.computed_releases.iter().map(|r| r.date.trim()).find(|d| !d.is_empty())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +199,10 @@ struct AlgoliaHit {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(rename = "coverUrl", default)]
+    pub cover_url: String,
+    #[serde(rename = "seasonsCount", default)]
+    pub seasons_count: u32,
 }
 
 fn common_headers(token: &str) -> reqwest::header::HeaderMap {
@@ -172,6 +237,12 @@ async fn get_json<T: for<'de> Deserialize<'de>>(
 
 /// Search VOD series by name. Returns (seriesId, title) pairs.
 pub async fn search_series(http: &reqwest::Client, token: &str, query: &str) -> Result<Vec<(u64, String)>, String> {
+    let hits = search_series_detailed(http, token, query).await?;
+    Ok(hits.into_iter().map(|h| (h.id, h.title)).collect())
+}
+
+/// Search VOD series by name, with each one's description and artwork.
+pub async fn search_series_detailed(http: &reqwest::Client, _token: &str, query: &str) -> Result<Vec<SeriesHit>, String> {
     let body = serde_json::json!({
         "requests": [{
             "indexName": ALGOLIA_INDEX,
@@ -208,7 +279,13 @@ pub async fn search_series(http: &reqwest::Client, token: &str, query: &str) -> 
             // objectID looks like "VOD_SERIES_5298"
             let id = hit.object_id.trim_start_matches("VOD_SERIES_").parse::<u64>().ok();
             if let Some(id) = id {
-                out.push((id, hit.name));
+                out.push(SeriesHit {
+                    id,
+                    title: hit.name,
+                    description: hit.description,
+                    cover_url: hit.cover_url,
+                    seasons: hit.seasons_count,
+                });
             }
         }
     }

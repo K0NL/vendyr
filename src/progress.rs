@@ -76,6 +76,18 @@ pub fn check_cancel() -> Result<(), String> {
     }
 }
 
+static BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count bytes as they come down, for the speed shown while a queue runs.
+pub fn add_bytes(n: u64) {
+    BYTES.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Every byte downloaded since the program started.
+pub fn bytes() -> u64 {
+    BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Attach the GUI receiver. Only the first attach wins.
 pub fn attach(tx: mpsc::UnboundedSender<GuiEvent>) {
     let _ = SINK.set(tx);

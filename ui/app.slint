@@ -2,15 +2,28 @@ import { ComboBox, LineEdit, ListView, ScrollView, Slider } from "std-widgets.sl
 
 export struct ResultRow {
     title: string,
-    id: string,
+    meta: string,
+    thumb: image,
+    has-thumb: bool,
 }
 
-// One row in the episode queue. `status` is "", "run", "ok", "fail" or "have".
+// One episode of the series on show. `status` is "" (nothing to say), "have"
+// (already on disk), "soon" (not released yet, with the date in `meta`),
+// "queued", "run", "ok" or "fail".
 export struct EpisodeRow {
     title: string,
     meta: string,
     status: string,
     selected: bool,
+}
+
+// One episode in the download queue. `status` is "queued", "run", "ok" or "fail".
+export struct QueueRow {
+    key: int,
+    service: string,
+    label: string,
+    note: string,
+    status: string,
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -509,6 +522,21 @@ export component AppWindow inherits Window {
     in property <string>     empty-hint;
     in property <int>        selected-count;
 
+    // ─── the series on show ──────────────────────────────────────
+    in property <string>     series-meta;
+    in property <string>     series-description;
+    in property <image>      series-poster;
+    in property <bool>       has-poster;
+    in property <image>      series-banner;
+    in property <bool>       has-banner;
+
+    // ─── the queue ───────────────────────────────────────────────
+    in-out property <int>    tab;                // 0 episodes, 1 queue
+    in property <[QueueRow]> queue-rows;
+    in property <int>        queue-count;        // waiting or running
+    in property <int>        queue-waiting;
+    in property <string>     queue-summary;
+
     // ─── progress ────────────────────────────────────────────────
     in property <bool>       busy;
     in property <string>     status-text: "Ready";
@@ -516,6 +544,8 @@ export component AppWindow inherits Window {
     in property <string>     progress-text;
     in property <float>      episode-progress;
     in property <float>      overall-progress;
+    in property <string>     speed-text;
+    in property <string>     eta-text;
     in property <int>        episode-index;
     in property <int>        episode-total;
     in property <string>     app-version;
@@ -541,6 +571,10 @@ export component AppWindow inherits Window {
     in-out property <string> ffmpeg-path;
     in-out property <string> ffmpeg-extra;
     in-out property <bool>   keep-raw;
+    in-out property <int>    name-index;
+    in-out property <string> name-template;
+    in-out property <int>    folders-index;
+    in-out property <bool>   notify-done: true;
 
     in property <[string]>   quality-model;
     in property <[string]>   audio-model;
@@ -552,6 +586,8 @@ export component AppWindow inherits Window {
     in property <[string]>   preset-model;
     in property <[string]>   depth-model;
     in property <[string]>   cdm-model;
+    in property <[string]>   name-model;
+    in property <[string]>   folders-model;
 
     // ─── appearance ──────────────────────────────────────────────
     in property <image>      background-image;
@@ -564,6 +600,8 @@ export component AppWindow inherits Window {
     in property <string>     update-tag;
     in property <string>     update-status;
     in property <bool>       update-checking;
+    in property <bool>       update-can-install;
+    in property <bool>       update-installing;
     in-out property <bool>   check-updates: true;
 
     callback service-changed(int);
@@ -576,6 +614,9 @@ export component AppWindow inherits Window {
     callback select-all(bool);
     callback start-clicked;
     callback cancel-clicked;
+    callback add-to-queue-clicked;
+    callback queue-remove(int);
+    callback queue-clear-finished;
     callback options-changed;
     callback browse-output-clicked;
     callback open-output-clicked;
@@ -588,6 +629,7 @@ export component AppWindow inherits Window {
     callback check-update-clicked;
     callback open-update-clicked;
     callback update-setting-changed;
+    callback install-update-clicked;
 
     property <bool> crunchyroll: root.service == 1;
 
@@ -706,7 +748,6 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 0;
                     ServiceSwitch {
                         current <=> root.service;
-                        enabled: !root.busy;
                         changed(i) => { root.service-changed(i); }
                     }
                 }
@@ -722,13 +763,11 @@ export component AppWindow inherits Window {
                                 ? "Search Crunchyroll, or paste a series, season or episode link\u{2026}"
                                 : "Search HIDIVE by series name\u{2026}";
                             text <=> root.search-text;
-                            enabled: !root.busy;
                             horizontal-stretch: 1;
                             accepted => { root.search-clicked(); }
                         }
                         AccentButton {
                             text: "Search";
-                            enabled: !root.busy;
                             width: 88px;
                             clicked => { root.search-clicked(); }
                         }
@@ -833,7 +872,7 @@ export component AppWindow inherits Window {
                             height: parent.height;
 
                             for row[i] in root.results: Rectangle {
-                                height: 38px;
+                                height: 56px;
 
                                 Rectangle {
                                     y: 2px;
@@ -848,9 +887,9 @@ export component AppWindow inherits Window {
                                     // the chosen series wears the accent down its edge
                                     Rectangle {
                                         x: 0;
-                                        y: 7px;
+                                        y: 9px;
                                         width: 3px;
-                                        height: parent.height - 14px;
+                                        height: parent.height - 18px;
                                         border-radius: 1.5px;
                                         background: Theme.accent-lit;
                                         opacity: i == root.selected-result ? 1.0 : 0.0;
@@ -859,20 +898,48 @@ export component AppWindow inherits Window {
                                 }
 
                                 res-touch := TouchArea {
-                                    mouse-cursor: root.busy ? default : pointer;
-                                    clicked => { if !root.busy { root.result-clicked(i); } }
+                                    mouse-cursor: pointer;
+                                    clicked => { root.result-clicked(i); }
                                 }
 
                                 HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    Text {
-                                        text: row.title;
-                                        color: i == root.selected-result ? Theme.fg : Theme.fg-muted;
-                                        font-size: 12px;
-                                        font-weight: i == root.selected-result ? 600 : 400;
-                                        overflow: elide;
-                                        vertical-alignment: center;
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 72px;
+                                            height: 40px;
+                                            border-radius: 6px;
+                                            clip: true;
+                                            background: Theme.raised;
+                                            if row.has-thumb: Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: row.thumb;
+                                                image-fit: cover;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: row.title;
+                                            color: i == root.selected-result ? Theme.fg : Theme.fg-muted;
+                                            font-size: 12px;
+                                            font-weight: i == root.selected-result ? 600 : 400;
+                                            overflow: elide;
+                                        }
+                                        if row.meta != "": Text {
+                                            text: row.meta;
+                                            color: Theme.fg-dim;
+                                            font-size: 10px;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
@@ -881,69 +948,168 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ─────── Queue ───────
+            // ─────── Episodes and queue ───────
             VerticalLayout {
                 horizontal-stretch: 1;
                 padding-left: 22px;
                 padding-right: 16px;
-                padding-top: 18px;
+                padding-top: 16px;
                 padding-bottom: 14px;
                 spacing: 12px;
 
                 HorizontalLayout {
-                    height: 40px;
+                    height: 34px;
                     spacing: 10px;
 
-                    // the title over its count, so a long name keeps the width
                     VerticalLayout {
-                        horizontal-stretch: 1;
                         alignment: center;
-                        spacing: 3px;
-                        Text {
-                            text: root.series-title == "" ? "Queue" : root.series-title;
-                            color: Theme.fg;
-                            font-size: 17px;
-                            font-weight: 700;
-                            overflow: elide;
-                        }
-                        if root.queue-note != "": Text {
-                            text: root.queue-note;
-                            color: Theme.fg-dim;
-                            font-size: 11px;
-                            overflow: elide;
+                        horizontal-stretch: 0;
+                        ServiceSwitch {
+                            width: 236px;
+                            height: 30px;
+                            names: ["Episodes", root.queue-count > 0 ? "Queue \u{00b7} " + root.queue-count : "Queue"];
+                            current <=> root.tab;
                         }
                     }
-                    if root.seasons.length > 1: VerticalLayout {
+                    Text {
+                        // the listing's count sits in the series header when there is one
+                        text: root.tab == 1 ? root.queue-summary : root.series-title == "" ? root.queue-note : "";
+                        color: Theme.fg-dim;
+                        font-size: 11px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.tab == 0 && root.seasons.length > 1: VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
                         ComboBox {
                             width: 170px;
                             model: root.seasons;
                             current-index <=> root.season-idx;
-                            enabled: !root.busy;
                             selected => { root.season-changed(self.current-index); }
                         }
                     }
-                    VerticalLayout {
+                    if root.tab == 0: VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
                         GhostButton {
                             text: "Select all";
                             width: 78px;
                             height: 28px;
-                            enabled: !root.busy && root.episodes.length > 0;
+                            enabled: root.episodes.length > 0;
                             clicked => { root.select-all(true); }
                         }
                     }
-                    VerticalLayout {
+                    if root.tab == 0: VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
                         GhostButton {
                             text: "None";
                             width: 56px;
                             height: 28px;
-                            enabled: !root.busy && root.episodes.length > 0;
+                            enabled: root.episodes.length > 0;
                             clicked => { root.select-all(false); }
+                        }
+                    }
+                    if root.tab == 1: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        GhostButton {
+                            text: "Clear finished";
+                            width: 104px;
+                            height: 28px;
+                            enabled: root.queue-rows.length > 0;
+                            clicked => { root.queue-clear-finished(); }
+                        }
+                    }
+                }
+
+                // The series on show: its artwork behind, its poster, and what it is.
+                if root.tab == 0 && root.series-title != "": Rectangle {
+                    height: 132px;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.raised.with-alpha(Theme.panel-opacity);
+                    clip: true;
+
+                    if root.has-banner: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.series-banner;
+                        image-fit: cover;
+                        opacity: 0.45;
+                    }
+                    // dark where the words are, clearing towards the far side
+                    Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: @linear-gradient(90deg, Theme.surface 0%, Theme.surface.with-alpha(0.86) 42%, Theme.surface.with-alpha(0.30) 100%);
+                    }
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 14px;
+
+                        if root.has-poster: Rectangle {
+                            width: 81px;
+                            height: 108px;
+                            border-radius: 8px;
+                            clip: true;
+                            background: Theme.raised;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.series-poster;
+                                image-fit: cover;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 4px;
+                            padding-top: 2px;
+
+                            Text {
+                                text: root.series-title;
+                                color: Theme.fg;
+                                font-size: 18px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 10px;
+                                if root.series-meta != "": Text {
+                                    text: root.series-meta;
+                                    color: Theme.accent-lit;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: root.queue-note;
+                                    color: Theme.fg-dim;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                            // three whole lines of the description, not three and a sliver
+                            Rectangle {
+                                height: 46px;
+                                clip: true;
+                                Text {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    text: root.series-description;
+                                    color: Theme.fg-muted;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: top;
+                                }
+                            }
                         }
                     }
                 }
@@ -952,7 +1118,7 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     min-height: 120px;
 
-                    if root.episodes.length == 0: VerticalLayout {
+                    if root.tab == 0 && root.episodes.length == 0: VerticalLayout {
                         alignment: center;
                         spacing: 6px;
                         Text {
@@ -971,11 +1137,13 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.episodes.length > 0: ListView {
+                    if root.tab == 0 && root.episodes.length > 0: ListView {
                         width: parent.width;
                         height: parent.height;
 
                         for row[i] in root.episodes: Rectangle {
+                            // listed ahead of its release: shown, but not to be picked
+                            property <bool> soon: row.status == "soon";
                             height: 36px;
 
                             Rectangle {
@@ -983,17 +1151,17 @@ export component AppWindow inherits Window {
                                 width: parent.width - 8px;
                                 height: parent.height - 4px;
                                 border-radius: 8px;
-                                background: row.status == "run"  ? Theme.accent-soft
-                                          : rowtouch.has-hover   ? Theme.hover
-                                          :                        transparent;
+                                background: row.status == "run"         ? Theme.accent-soft
+                                          : rowtouch.has-hover && !soon ? Theme.hover
+                                          :                               transparent;
                                 animate background { duration: 100ms; }
                             }
 
                             // click anywhere on the row to toggle
                             rowtouch := TouchArea {
-                                mouse-cursor: root.busy ? default : pointer;
+                                mouse-cursor: soon ? default : pointer;
                                 clicked => {
-                                    if !root.busy {
+                                    if !soon {
                                         root.episode-toggled(i, !row.selected);
                                     }
                                 }
@@ -1008,15 +1176,16 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     TickBox {
                                         checked: row.selected;
-                                        dimmed: root.busy;
+                                        dimmed: soon;
                                     }
                                 }
 
                                 Text {
                                     text: row.title;
                                     color: row.status == "fail" ? Theme.red
-                                         : row.selected        ? Theme.fg
-                                         :                       Theme.fg-dim;
+                                         : soon                 ? Theme.fg-dim
+                                         : row.selected         ? Theme.fg
+                                         :                        Theme.fg-dim;
                                     font-size: 12px;
                                     overflow: elide;
                                     horizontal-stretch: 1;
@@ -1038,6 +1207,7 @@ export component AppWindow inherits Window {
                                         border-radius: 10px;
                                         background: row.status == "ok"   ? Theme.green-soft
                                                   : row.status == "have" ? Theme.hover
+                                                  : row.status == "soon" ? Theme.hover
                                                   : row.status == "fail" ? Theme.red-soft
                                                   :                        Theme.accent-soft;
 
@@ -1045,18 +1215,179 @@ export component AppWindow inherits Window {
                                             padding-left: 9px;
                                             padding-right: 9px;
                                             Text {
-                                                text: row.status == "ok"   ? "Done"
-                                                    : row.status == "have" ? "On disk"
-                                                    : row.status == "fail" ? "Failed"
-                                                    : row.status == "run"  ? "Downloading"
-                                                    :                        "";
+                                                text: row.status == "ok"     ? "Done"
+                                                    : row.status == "have"   ? "On disk"
+                                                    : row.status == "fail"   ? "Failed"
+                                                    : row.status == "run"    ? "Downloading"
+                                                    : row.status == "queued" ? "Queued"
+                                                    : row.status == "soon"   ? row.meta
+                                                    :                          "";
                                                 color: row.status == "ok"   ? Theme.green
                                                      : row.status == "have" ? Theme.fg-muted
+                                                     : row.status == "soon" ? Theme.fg-muted
                                                      : row.status == "fail" ? Theme.red
                                                      :                        Theme.accent-lit;
                                                 font-size: 10px;
                                                 font-weight: 600;
                                                 vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tab == 1 && root.queue-rows.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: "The queue is empty";
+                            color: Theme.fg-muted;
+                            font-size: 15px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Tick episodes and press Add to queue. They can come from several series, and from both services.";
+                            color: Theme.fg-dim;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.tab == 1 && root.queue-rows.length > 0: ListView {
+                        width: parent.width;
+                        height: parent.height;
+
+                        for row[i] in root.queue-rows: Rectangle {
+                            height: 38px;
+
+                            Rectangle {
+                                y: 2px;
+                                width: parent.width - 8px;
+                                height: parent.height - 4px;
+                                border-radius: 8px;
+                                background: row.status == "run" ? Theme.accent-soft
+                                          : qtouch.has-hover    ? Theme.hover
+                                          :                       transparent;
+                                animate background { duration: 100ms; }
+                            }
+
+                            qtouch := TouchArea { }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 14px;
+                                spacing: 10px;
+
+                                // which service it comes from
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Rectangle {
+                                        width: 82px;
+                                        height: 18px;
+                                        border-radius: 9px;
+                                        border-width: 1px;
+                                        border-color: Theme.border-strong;
+                                        background: Theme.raised;
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: row.service;
+                                            color: Theme.fg-muted;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            letter-spacing: 0.6px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: row.label;
+                                    color: row.status == "fail" ? Theme.red
+                                         : row.status == "ok"   ? Theme.fg-muted
+                                         :                        Theme.fg;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+
+                                if row.note != "": Text {
+                                    text: row.note;
+                                    color: Theme.fg-dim;
+                                    font-size: 10px;
+                                    overflow: elide;
+                                    max-width: 240px;
+                                    horizontal-stretch: 0;
+                                    vertical-alignment: center;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Rectangle {
+                                        height: 20px;
+                                        border-radius: 10px;
+                                        background: row.status == "ok"     ? Theme.green-soft
+                                                  : row.status == "fail"   ? Theme.red-soft
+                                                  : row.status == "queued" ? Theme.hover
+                                                  :                          Theme.accent-soft;
+
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: row.status == "ok"   ? "Done"
+                                                    : row.status == "fail" ? "Failed"
+                                                    : row.status == "run"  ? "Downloading"
+                                                    :                        "Waiting";
+                                                color: row.status == "ok"     ? Theme.green
+                                                     : row.status == "fail"   ? Theme.red
+                                                     : row.status == "queued" ? Theme.fg-muted
+                                                     :                          Theme.accent-lit;
+                                                font-size: 10px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // take it out of the queue; not the one in progress
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: xtouch.has-hover && row.status != "run" ? #ffffff14 : transparent;
+                                        opacity: row.status == "run" ? 0.25 : 1.0;
+
+                                        Path {
+                                            x: 7px;
+                                            y: 7px;
+                                            width: 8px;
+                                            height: 8px;
+                                            viewbox-width: 8;
+                                            viewbox-height: 8;
+                                            commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+                                            stroke: xtouch.has-hover && row.status != "run" ? Theme.fg : Theme.fg-dim;
+                                            stroke-width: 1.4px;
+                                            fill: transparent;
+                                        }
+                                        xtouch := TouchArea {
+                                            mouse-cursor: row.status == "run" ? default : pointer;
+                                            clicked => {
+                                                if row.status != "run" {
+                                                    root.queue-remove(row.key);
+                                                }
                                             }
                                         }
                                     }
@@ -1122,7 +1453,7 @@ export component AppWindow inherits Window {
                                 LineEdit {
                                     placeholder-text: "Email";
                                     text <=> root.hd-email;
-                                    enabled: !root.connecting && !root.busy;
+                                    enabled: !root.connecting;
                                     accepted => { root.connect-clicked(); }
                                 }
                                 HorizontalLayout {
@@ -1131,13 +1462,13 @@ export component AppWindow inherits Window {
                                         placeholder-text: "Password";
                                         input-type: password;
                                         text <=> root.hd-password;
-                                        enabled: !root.connecting && !root.busy;
+                                        enabled: !root.connecting;
                                         horizontal-stretch: 1;
                                         accepted => { root.connect-clicked(); }
                                     }
                                     AccentButton {
                                         text: root.connecting ? "Connecting\u{2026}" : "Connect";
-                                        enabled: !root.connecting && !root.busy;
+                                        enabled: !root.connecting;
                                         width: 96px;
                                         clicked => { root.connect-clicked(); }
                                     }
@@ -1153,13 +1484,13 @@ export component AppWindow inherits Window {
                                         placeholder-text: "etp_rt cookie value";
                                         input-type: password;
                                         text <=> root.cr-cookie;
-                                        enabled: !root.connecting && !root.busy;
+                                        enabled: !root.connecting;
                                         horizontal-stretch: 1;
                                         accepted => { root.connect-clicked(); }
                                     }
                                     AccentButton {
                                         text: root.connecting ? "Checking\u{2026}" : "Connect";
-                                        enabled: !root.connecting && !root.busy;
+                                        enabled: !root.connecting;
                                         width: 96px;
                                         clicked => { root.connect-clicked(); }
                                     }
@@ -1185,7 +1516,6 @@ export component AppWindow inherits Window {
                                 ComboBox {
                                     model: root.quality-model;
                                     current-index <=> root.quality-index;
-                                    enabled: !root.busy;
                                     selected => { root.options-changed(); }
                                 }
                             }
@@ -1199,7 +1529,6 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.audio-model;
                                         current-index <=> root.audio-index;
-                                        enabled: !root.busy;
                                         min-width: 110px;
                                         selected => { root.options-changed(); }
                                     }
@@ -1211,7 +1540,6 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.audio2-model;
                                         current-index <=> root.audio2-index;
-                                        enabled: !root.busy;
                                         min-width: 110px;
                                         selected => { root.options-changed(); }
                                     }
@@ -1227,7 +1555,6 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.sub-model;
                                         current-index <=> root.sub-index;
-                                        enabled: !root.busy;
                                         min-width: 110px;
                                         selected => { root.options-changed(); }
                                     }
@@ -1239,7 +1566,6 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.sub2-model;
                                         current-index <=> root.sub2-index;
-                                        enabled: !root.busy;
                                         min-width: 110px;
                                         selected => { root.options-changed(); }
                                     }
@@ -1251,7 +1577,6 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 Toggle {
                                     text: "All dubs";
-                                    enabled: !root.busy;
                                     checked <=> root.include-dubs;
                                     toggled => { root.options-changed(); }
                                 }
@@ -1276,7 +1601,6 @@ export component AppWindow inherits Window {
                                     LineEdit {
                                         placeholder-text: "downloads";
                                         text <=> root.output-dir;
-                                        enabled: !root.busy;
                                         horizontal-stretch: 1;
                                         min-width: 60px;
                                         edited => { root.options-changed(); }
@@ -1284,7 +1608,6 @@ export component AppWindow inherits Window {
                                     GhostButton {
                                         text: "Browse";
                                         width: 66px;
-                                        enabled: !root.busy;
                                         clicked => { root.browse-output-clicked(); }
                                     }
                                     GhostButton {
@@ -1304,7 +1627,6 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.container-model;
                                         current-index <=> root.container-index;
-                                        enabled: !root.busy;
                                         min-width: 110px;
                                         selected => { root.options-changed(); }
                                     }
@@ -1316,10 +1638,44 @@ export component AppWindow inherits Window {
                                     LineEdit {
                                         placeholder-text: "[K0NL]";
                                         text <=> root.name-tag;
-                                        enabled: !root.busy;
                                         min-width: 110px;
                                         edited => { root.options-changed(); }
                                     }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 0;
+
+                                Field {
+                                    label: "File names";
+                                    tip: "How every finished file is named, on both services. Pick a ready-made pattern, or Custom to write your own from {series}, {season}, {episode} and {title}. A piece with nothing to put in it is left out, along with its dash.";
+                                    ComboBox {
+                                        model: root.name-model;
+                                        current-index <=> root.name-index;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+
+                                // only for a pattern typed by hand
+                                Reveal {
+                                    open: root.name-index == root.name-model.length - 1;
+                                    gap: 8px;
+                                    LineEdit {
+                                        placeholder-text: "{series} - S{season}E{episode} - {title}";
+                                        text <=> root.name-template;
+                                        edited => { root.options-changed(); }
+                                    }
+                                }
+                            }
+
+                            Field {
+                                label: "Folders";
+                                tip: "Whether files are sorted into folders under Save to: none, one per series, or a series folder with a Season folder inside it, which is the layout media servers expect.";
+                                ComboBox {
+                                    model: root.folders-model;
+                                    current-index <=> root.folders-index;
+                                    selected => { root.options-changed(); }
                                 }
                             }
                         }
@@ -1338,7 +1694,6 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.encoder-model;
                                         current-index <=> root.encoder-index;
-                                        enabled: !root.busy;
                                         selected => { root.options-changed(); }
                                     }
                                 }
@@ -1358,7 +1713,6 @@ export component AppWindow inherits Window {
                                             LineEdit {
                                                 placeholder-text: "23";
                                                 text <=> root.video-crf;
-                                                enabled: !root.busy;
                                                 min-width: 60px;
                                                 edited => { root.options-changed(); }
                                             }
@@ -1370,7 +1724,6 @@ export component AppWindow inherits Window {
                                             ComboBox {
                                                 model: root.preset-model;
                                                 current-index <=> root.preset-index;
-                                                enabled: !root.busy;
                                                 min-width: 96px;
                                                 selected => { root.options-changed(); }
                                             }
@@ -1382,7 +1735,6 @@ export component AppWindow inherits Window {
                                             ComboBox {
                                                 model: root.depth-model;
                                                 current-index <=> root.depth-index;
-                                                enabled: !root.busy;
                                                 min-width: 96px;
                                                 selected => { root.options-changed(); }
                                             }
@@ -1397,7 +1749,6 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     Toggle {
                                         text: "Re-encode audio";
-                                        enabled: !root.busy;
                                         checked <=> root.audio-reencode;
                                         toggled => { root.options-changed(); }
                                     }
@@ -1412,7 +1763,7 @@ export component AppWindow inherits Window {
                                 LineEdit {
                                     placeholder-text: "192k";
                                     text <=> root.audio-bitrate;
-                                    enabled: !root.busy && root.audio-reencode;
+                                    enabled: root.audio-reencode;
                                     width: 96px;
                                     edited => { root.options-changed(); }
                                 }
@@ -1510,14 +1861,12 @@ export component AppWindow inherits Window {
                                     ComboBox {
                                         model: root.cdm-model;
                                         current-index <=> root.cdm-index;
-                                        enabled: !root.busy;
                                         horizontal-stretch: 1;
                                         selected => { root.cdm-selected(root.cdm-index); }
                                     }
                                     GhostButton {
                                         text: ".wvd";
                                         width: 54px;
-                                        enabled: !root.busy;
                                         clicked => { root.pick-wvd-clicked(); }
                                     }
                                 }
@@ -1537,7 +1886,6 @@ export component AppWindow inherits Window {
                                     LineEdit {
                                         placeholder-text: "bundled bin/ffmpeg.exe";
                                         text <=> root.ffmpeg-path;
-                                        enabled: !root.busy;
                                         horizontal-stretch: 1;
                                         min-width: 60px;
                                         edited => { root.options-changed(); }
@@ -1545,7 +1893,6 @@ export component AppWindow inherits Window {
                                     GhostButton {
                                         text: "Browse";
                                         width: 66px;
-                                        enabled: !root.busy;
                                         clicked => { root.pick-ffmpeg-clicked(); }
                                     }
                                 }
@@ -1557,7 +1904,6 @@ export component AppWindow inherits Window {
                                 LineEdit {
                                     placeholder-text: "-threads 4";
                                     text <=> root.ffmpeg-extra;
-                                    enabled: !root.busy;
                                     edited => { root.options-changed(); }
                                 }
                             }
@@ -1567,7 +1913,6 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 Toggle {
                                     text: "Keep raw files";
-                                    enabled: !root.busy;
                                     checked <=> root.keep-raw;
                                     toggled => { root.options-changed(); }
                                 }
@@ -1575,6 +1920,22 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     InfoBubble {
                                         tip: "Leave the encrypted segments and intermediate files on disk after muxing.";
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Toggle {
+                                    text: "Notify when the queue finishes";
+                                    checked <=> root.notify-done;
+                                    toggled => { root.options-changed(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "A Windows notification, and the taskbar button lit, when a queue ends while this window is not the one in front.";
                                     }
                                 }
                             }
@@ -1604,9 +1965,15 @@ export component AppWindow inherits Window {
                                     enabled: !root.update-checking;
                                     clicked => { root.check-update-clicked(); }
                                 }
-                                if root.update-tag != "": AccentButton {
-                                    text: "Open release page";
-                                    width: 140px;
+                                if root.update-tag != "" && root.update-can-install: AccentButton {
+                                    text: root.update-installing ? "Updating\u{2026}" : "Update now";
+                                    width: 110px;
+                                    enabled: !root.update-installing && !root.busy;
+                                    clicked => { root.install-update-clicked(); }
+                                }
+                                if root.update-tag != "": GhostButton {
+                                    text: "Release page";
+                                    width: 100px;
                                     clicked => { root.open-update-clicked(); }
                                 }
                             }
@@ -1622,7 +1989,7 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     InfoBubble {
-                                        tip: "Asks the project's GitLab page for the latest release, once, when the window opens. It sends the app's name and version and nothing else. Nothing is downloaded or installed: you are only told, and can open the release page.";
+                                        tip: "Asks the project's GitLab page for the latest release, once, when the window opens. It sends the app's name and version and nothing else. The check itself downloads nothing. Update now fetches that release from the same page, checks it against its published checksum, swaps it in and restarts.";
                                     }
                                 }
                             }
@@ -1725,6 +2092,19 @@ export component AppWindow inherits Window {
                             font-size: 10px;
                             vertical-alignment: center;
                         }
+                        if root.busy && root.speed-text != "": Text {
+                            text: root.speed-text;
+                            color: Theme.fg-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.busy && root.eta-text != "": Text {
+                            text: root.eta-text;
+                            color: Theme.fg-dim;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
                         Rectangle { horizontal-stretch: 1; }
                     }
                 }
@@ -1734,18 +2114,29 @@ export component AppWindow inherits Window {
                     GhostButton {
                         text: "Cancel";
                         enabled: root.busy;
-                        width: 82px;
+                        width: 76px;
                         height: 36px;
                         clicked => { root.cancel-clicked(); }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
+                    GhostButton {
+                        text: root.selected-count > 0 ? "Add to queue \u{00b7} " + root.selected-count : "Add to queue";
+                        enabled: root.selected-count > 0;
+                        width: 128px;
+                        height: 36px;
+                        clicked => { root.add-to-queue-clicked(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
                     AccentButton {
-                        text: root.busy ? "Downloading\u{2026}"
+                        text: root.busy               ? "Downloading\u{2026}"
                             : root.selected-count > 0 ? "Download " + root.selected-count
-                            : "Download";
-                        enabled: !root.busy && root.selected-count > 0;
+                            : root.queue-waiting > 0  ? "Start queue \u{00b7} " + root.queue-waiting
+                            :                           "Download";
+                        enabled: !root.busy && (root.selected-count > 0 || root.queue-waiting > 0);
                         width: 148px;
                         height: 36px;
                         clicked => { root.start-clicked(); }

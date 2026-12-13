@@ -66,6 +66,20 @@ pub struct Config {
     pub theme_from_background: bool,
     /// Ask the project's page for a newer release when the window opens.
     pub check_updates: bool,
+    /// How finished files are named, with the tokens `{series}`, `{season}`,
+    /// `{episode}` and `{title}`.
+    pub name_template: String,
+    /// Subfolders made under the output folder: "none", "series" or "season".
+    pub folders: String,
+    /// Tell Windows when a queue finishes while the window is not in front.
+    pub notify_done: bool,
+    /// Where the window last was and how big: x, y, width, height.
+    pub window: Option<[i32; 4]>,
+    /// Whether the window was maximised when it was last closed.
+    pub window_maximized: bool,
+    /// What was last searched for on each service, put back on start.
+    pub last_search_hidive: String,
+    pub last_search_crunchyroll: String,
 }
 
 impl Config {
@@ -77,6 +91,12 @@ impl Config {
     /// Save this config to `vendyr.json` next to the executable.
     pub fn save(&self) {
         save(self)
+    }
+
+    /// The output folder as a full path. A relative one, such as the default
+    /// "downloads", means beside the program wherever it was started from.
+    pub fn output_path(&self) -> PathBuf {
+        resolve_output(&self.output_dir)
     }
 }
 
@@ -111,7 +131,25 @@ impl Default for Config {
             background_dim: 0.55,
             theme_from_background: true,
             check_updates: true,
+            name_template: crate::naming::DEFAULT_TEMPLATE.to_string(),
+            folders: "none".to_string(),
+            notify_done: true,
+            window: None,
+            window_maximized: false,
+            last_search_hidive: String::new(),
+            last_search_crunchyroll: String::new(),
         }
+    }
+}
+
+/// A full path for an output folder setting; blank means "downloads".
+pub fn resolve_output(dir: &str) -> PathBuf {
+    let dir = if dir.trim().is_empty() { "downloads" } else { dir.trim() };
+    let p = PathBuf::from(dir);
+    if p.is_absolute() {
+        p
+    } else {
+        config_path().join(p)
     }
 }
 
@@ -232,7 +270,9 @@ mod data_dir_tests {
 pub fn load() -> Config {
     let path = config_path().join("vendyr.json");
     let mut cfg: Config = match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+        // Notepad and PowerShell put a byte-order mark at the front of a file
+        // they save; without this the whole file would be thrown away as corrupt.
+        Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
             eprintln!("[config] {path:?} is corrupt ({e}); using defaults");
             Config::default()
         }),

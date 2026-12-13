@@ -22,6 +22,7 @@ mod cr_api;
 mod cr_auth;
 mod cr_drm;
 mod crunchy;
+mod dates;
 mod decrypt;
 mod download;
 mod fonts;
@@ -31,6 +32,7 @@ mod hidive_auth;
 mod http;
 mod mpd;
 mod mux;
+mod naming;
 mod native;
 mod pacer;
 mod progress;
@@ -114,6 +116,12 @@ fn ensure_console_for_cli() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    // An update leaves the program it replaced beside this one, since a
+    // running program cannot be deleted. It can be now.
+    if let Ok(exe) = std::env::current_exe() {
+        update::clean_leftovers(&exe);
+    }
+
     // No arguments (or an explicit --gui) opens the window instead of the CLI.
     if args.is_empty() || args.iter().any(|a| a == "--gui") {
         if let Err(e) = gui::run_gui() {
@@ -163,6 +171,10 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
         return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--update") {
+        return update_cmd(args.iter().any(|a| a == "--force")).await;
     }
 
     let mut cfg = config::load();
@@ -219,6 +231,28 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     }
 
     print_help();
+    Ok(())
+}
+
+/// `--update`: install the latest release over this program, if it is newer.
+/// `--force` installs it even when it is not, which puts back a clean copy.
+async fn update_cmd(force: bool) -> Result<(), String> {
+    let latest = update::latest().await?;
+    if !force && !update::is_newer(&latest.tag, VERSION) {
+        println!("vendyr {VERSION} is the latest version");
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    println!("installing {} over vendyr {VERSION}...", latest.tag);
+    let shown = std::sync::atomic::AtomicU32::new(0);
+    update::install(&latest, &exe, |done| {
+        let tenth = (done * 10.0) as u32;
+        if shown.swap(tenth, std::sync::atomic::Ordering::Relaxed) != tenth {
+            println!("  downloaded {}%", tenth * 10);
+        }
+    })
+    .await?;
+    println!("installed {}. It takes effect the next time vendyr starts.", latest.tag);
     Ok(())
 }
 
@@ -500,7 +534,7 @@ async fn download_cmd(
         let ep = page.episodes.first().ok_or("season has no episodes")?;
         (ep.id, series_title.clone(), ep.title.clone())
     };
-    let job = EpisodeJob { vod_id, series_title: &series_title, episode_title: &episode_title, season: 1 };
+    let job = EpisodeJob { vod_id, series_title: &series_title, episode_title: &episode_title, season: 1, episode: None };
     download_episode(&http, &token, cfg, &job).await.map(|_| ())
 }
 
@@ -510,6 +544,9 @@ pub(crate) struct EpisodeJob<'a> {
     pub series_title: &'a str,
     pub episode_title: &'a str,
     pub season: i64,
+    /// The episode's number when the listing gave one; otherwise it is read
+    /// off the front of the title.
+    pub episode: Option<i64>,
 }
 
 /// Where one episode's intermediate files live while it is being made.
@@ -527,7 +564,7 @@ pub(crate) async fn download_episode(
     job: &EpisodeJob<'_>,
 ) -> Result<PathBuf, String> {
     let started = Instant::now();
-    let EpisodeJob { vod_id, series_title, episode_title, season } = *job;
+    let EpisodeJob { vod_id, series_title, episode_title, season, episode } = *job;
     progress::begin_episode();
     progress::stage("Preparing", 0.0, 0.03);
     println!("downloading: {series_title} - {episode_title} (vod {vod_id})");
@@ -708,28 +745,25 @@ pub(crate) async fn download_episode(
     progress::check_cancel()?;
     let encoding = !cfg.video_encoder.trim().is_empty() && !cfg.video_encoder.trim().eq_ignore_ascii_case("copy");
     progress::stage(if encoding { "Encoding video" } else { "Muxing" }, 0.90, 1.0);
-    let episode_num: i64 = episode_title
-        .split_whitespace()
-        .next()
-        .and_then(|t| t.trim_start_matches('E').parse().ok())
-        .unwrap_or(1);
-    // With a bare vod id there's no series title; don't leave a leading space.
-    let base_name = if series_title.trim().is_empty() {
-        episode_title.to_string()
-    } else {
-        format!("{} - {}", series_title, episode_title)
-    };
-    let safe_name = mux::sanitize_filename(&format!(
-        "{}{}",
-        base_name,
-        if cfg.name_tag.trim().is_empty() {
-            String::new()
-        } else {
-            // verbatim, as the setting says: brackets are the user's to type
-            format!(" {}", cfg.name_tag.trim())
-        }
-    ));
-    let output = out_dir.join(format!("{safe_name}.{}", cfg.container));
+    // HIDIVE titles carry their own number ("E3 - ..."); the name is built
+    // from the number and the title apart, the same way for both services.
+    let (numbered, plain_title) = naming::split_numbered_title(episode_title);
+    let episode_num: i64 = episode.or(numbered).unwrap_or(1);
+    let named = naming::Episode { series: series_title, season, episode: episode_num, title: plain_title };
+    let mut file_name = naming::stem(&cfg.name_template, &named);
+    if audio_langs.len() > 1 {
+        file_name.push_str(&format!(" [{}]", audio_langs.join("+")));
+    }
+    // verbatim, as the setting says: brackets are the user's to type
+    let tag = mux::sanitize_filename(cfg.name_tag.trim());
+    if !tag.is_empty() {
+        file_name.push_str(&format!(" {tag}"));
+    }
+    let ext = if cfg.container.eq_ignore_ascii_case("mp4") { "mp4" } else { "mkv" };
+    let folder = out_dir.join(naming::folder(&cfg.folders, &named));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    let output = folder.join(format!("{file_name}.{ext}"));
+    let shown_title = if plain_title.is_empty() { episode_title } else { plain_title };
     let subs_refs: Vec<(&Path, &str, &str)> = sub_files
         .iter()
         .map(|(p, l)| (p.as_path(), l.as_str(), l.as_str()))
@@ -737,7 +771,7 @@ pub(crate) async fn download_episode(
     let lang_refs: Vec<&str> = audio_langs.iter().map(|l| l.as_str()).collect();
     let audio_refs: Vec<&Path> = audio_plains.iter().map(|p| p.as_path()).collect();
     let opts = mux::MuxOptions {
-        container: &cfg.container,
+        container: ext,
         audio_bitrate: cfg.audio_reencode.then_some(cfg.audio_quality.as_str()),
         video_encoder: &cfg.video_encoder,
         video_crf: &cfg.video_crf,
@@ -754,7 +788,7 @@ pub(crate) async fn download_episode(
         &audio_refs,
         &subs_refs,
         &lang_refs,
-        &episode_title,
+        shown_title,
         &series_title,
         season,
         episode_num,
@@ -929,10 +963,17 @@ fn decrypt_keys(
     Ok(out)
 }
 
+/// The folder holding the device files: beside the program, or in the app's
+/// own folder when that is somewhere else (`VENDYR_HOME`), which is where the
+/// bundled ones are unpacked. The first that actually has a device in it.
 fn bundled_wvd_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.join("cdms");
-    dir.exists().then_some(dir)
+    let has_devices = |dir: &PathBuf| {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.flatten().any(|e| e.path().extension().is_some_and(|x| x == "wvd")))
+            .unwrap_or(false)
+    };
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("cdms")));
+    beside.into_iter().chain(cdms::bundled_dir()).find(has_devices)
 }
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
@@ -951,6 +992,7 @@ usage:\n
     println!("  --hidive-login <email:password>  log in and persist tokens\n");
     println!("  --wvd <path>            specific .wvd device for the probe\n");
     println!("  --cr <options> <url>    Crunchyroll instead of HIDIVE; see --cr --help\n");
+    println!("  --update [--force]      install the latest release over this program\n");
     println!("  --version | --help\n\n");
     println!("With no --hidive-login, a guest session is used (free content only).\n");
 }
