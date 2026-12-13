@@ -171,7 +171,10 @@ cargo build --release
 
 The executable lands in `target/release/vendyr.exe`. The release build is a
 windows-subsystem program, so opening the window shows no console; in
-command-line mode it prints to the terminal that started it.
+command-line mode it prints to the terminal that started it. A shell does not
+wait for a program of that kind, so the prompt can come back before the
+output does. When scripting, redirect or pipe the output, or start it with
+`Start-Process -Wait`, and the shell waits as usual.
 
 ```
 cargo test
