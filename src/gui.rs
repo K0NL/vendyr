@@ -1,8 +1,10 @@
-//! The window: one frontend over two services.
+//! The window: one frontend over two services, and torrents.
 //!
-//! A switch chooses between HIDIVE and Crunchyroll. It changes how you sign
-//! in and where a search looks; the queue, the options and the progress dock
-//! are shared, and the queue takes episodes from both.
+//! A switch chooses between HIDIVE, Crunchyroll and Torrents. For the two
+//! services it changes how you sign in and where a search looks; the queue,
+//! the options and the progress dock are shared, and the queue takes episodes
+//! from both. Torrents have a section of their own ([`crate::torrent_view`]),
+//! which takes over the middle of the window and the dock while it is chosen.
 //!
 //! Network work runs on a background tokio runtime and hands its results back
 //! to the UI thread; a running queue reports through [`progress`]'s channel,
@@ -26,7 +28,7 @@ use crate::cr_api::{self, UrlType};
 use crate::hidive_auth::HidiveAuth;
 use crate::progress::{self, GuiEvent};
 use crate::queue::{self, NewItem, Queue, Service, State};
-use crate::{cdms, cr_auth, crunchy, dates, hidive_api, http, mux, naming, native, runlog, update};
+use crate::{cdms, cr_auth, crunchy, dates, hidive_api, http, mux, naming, native, runlog, torrent_view, update};
 
 // ---------------------------------------------------------------------------
 // What the dropdowns offer
@@ -189,6 +191,8 @@ struct Shared {
     pictures: Mutex<HashMap<String, Option<Picture>>>,
     /// Keeps a page of results from asking for all its artwork at once.
     picture_gate: tokio::sync::Semaphore,
+    /// The Torrents section and its engine.
+    torrents: Arc<torrent_view::View>,
 }
 
 impl Shared {
@@ -481,6 +485,10 @@ fn refresh_queue(ui: &AppWindow, sh: &Shared) {
 
 /// What the account area and the pill in the top bar say for the service on show.
 fn refresh_account(ui: &AppWindow, sh: &Shared) {
+    // while torrents are on show the pill is theirs: it says which network
+    if sh.torrents.is_active() {
+        return;
+    }
     let service = sh.service();
     let on = sh.signed_in(service);
     ui.set_signed_in(on);
@@ -1641,6 +1649,9 @@ fn last_search(cfg: &Config, service: Service) -> &str {
 }
 
 pub fn run_gui() -> Result<(), slint::PlatformError> {
+    // Tests: VENDYR_TEST_BACKGROUND=1 opens the window behind the others and
+    // leaves the keyboard with whatever had it.
+    let mut step_back = std::env::var_os("VENDYR_TEST_BACKGROUND").map(|_| native::foreground_window());
     let ui = AppWindow::new()?;
     let cfg = Config::load();
 
@@ -1671,6 +1682,7 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
         encoders: Mutex::new(vec![("copy".to_string(), "Copy (no re-encode)".to_string())]),
         pictures: Mutex::new(HashMap::new()),
         picture_gate: tokio::sync::Semaphore::new(6),
+        torrents: torrent_view::View::new(),
     });
 
     // ---- what the dropdowns offer, and what is saved ----
@@ -1698,6 +1710,13 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
     }
     restore_window(&ui, &cfg);
 
+    // ---- torrents: their section, and any left running last time ----
+    torrent_view::init(&ui, &sh.torrents);
+    if cfg.service.trim().eq_ignore_ascii_case("torrents") {
+        ui.set_service(2);
+        torrent_view::enter(&ui, &sh.torrents);
+    }
+
     // ---- pipeline events, the queue, and the speed ----
     let (tx, mut rx) = mpsc::unbounded_channel::<GuiEvent>();
     progress::attach(tx);
@@ -1708,6 +1727,11 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
         let mut view = RunView::default();
         timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
             let Some(ui) = weak.upgrade() else { return };
+            if let Some(previous) = step_back {
+                if native::step_back(previous) {
+                    step_back = None;
+                }
+            }
             while let Ok(event) = rx.try_recv() {
                 view.apply(&ui, &sh, event);
             }
@@ -1717,6 +1741,7 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
             if ui.get_busy() {
                 view.measure(&ui, sh.queue.waiting());
             }
+            torrent_view::tick(&ui, &sh.torrents);
         });
     }
 
@@ -1774,6 +1799,15 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
         let sh = Arc::clone(&sh);
         ui.on_service_changed(move |idx| {
             let Some(ui) = weak.upgrade() else { return };
+            // whatever was on its way for the source left behind is no longer wanted
+            if idx == 2 {
+                config::update(|c| c.service = "torrents".to_string());
+                sh.bump_listing();
+                sh.searching.fetch_add(1, Ordering::SeqCst);
+                torrent_view::enter(&ui, &sh.torrents);
+                return;
+            }
+            torrent_view::leave(&sh.torrents);
             let service = Service::from_index(idx);
             sh.service.store(service.index() as u8, Ordering::SeqCst);
             let cfg = config::update(|c| c.service = service.key().to_string());
@@ -1916,6 +1950,10 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let query = ui.get_search_text().trim().to_string();
             if query.is_empty() {
+                return;
+            }
+            if sh.torrents.is_active() {
+                torrent_view::search(&ui, &sh.torrents, &query);
                 return;
             }
             let service = sh.service();
@@ -2307,6 +2345,8 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
 
     let result = ui.run();
     drop(timer);
+    // pauses every torrent and saves where each one is
+    sh.torrents.shutdown();
     runtime.shutdown_background();
     result
 }

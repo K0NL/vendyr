@@ -1,0 +1,26 @@
+[package]
+name = "torrent"
+version = "0.1.0"
+edition.workspace = true
+description = "VRV's torrent engine: rqbit (librqbit) with streaming while downloading, bound to a chosen network interface"
+publish = false
+
+[dependencies]
+librqbit = { version = "=9.1.0", default-features = false, features = ["default-tls"] }
+librqbit-dualstack-sockets = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+anyhow = "1"
+bytes = "1"
+rand = "0.9"
+# Search plugins' web requests (same version and TLS as rqbit's).
+reqwest = { version = "0.13", default-features = false, features = ["default-tls", "blocking"] }
+url = "2"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }

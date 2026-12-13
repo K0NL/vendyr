@@ -10,9 +10,15 @@ A desktop episode downloader for **HIDIVE** and **Crunchyroll**, written in
 Rust with a Slint GUI. Search for a series, tick the episodes you want, and it
 pulls the DASH streams and muxes each one into a tagged MKV.
 
+It is also a torrent client. **Torrents** is the third choice on the same
+switch: it searches with plugins you add, opens magnet links and `.torrent`
+files, and downloads with [rqbit](https://github.com/ikatson/rqbit), with every
+connection held to the network adapter you choose, normally a VPN's.
+
 Vendyr began as a fork of [Sylarys](https://gitlab.com/K0NL1/sylarys), the
 Crunchyroll downloader, re-targeted at HIDIVE. It now carries both: one window,
-one switch between the two services.
+one switch between the two services. The torrent engine and the search plugins
+are the ones from VRV (REBORN MP), shared as they are.
 
 ![Vendyr](assets/screenshot.png)
 
@@ -108,6 +114,44 @@ Sylarys unchanged:
 - The sign-in is remembered. After the first one, Vendyr resumes the session
   silently on start, in the window and on the command line alike.
 
+### Torrents
+
+**Torrents** on the switch swaps the middle of the window for three tabs.
+
+- **Search** runs the words in the search box through a search plugin. Vendyr
+  comes with none: a plugin is a file you put in the `plugins` folder
+  (**Plugins folder** opens it), either a site description (`.toml`, no code)
+  or a Lua script, which runs sandboxed. They are listed again as soon as the
+  folder changes. Results come with size, seeders and date, most seeders
+  first.
+- **Paste instead of searching.** A magnet link, a link to a `.torrent`, an
+  info hash, or the path of a `.torrent` file on this PC in the same box opens
+  that torrent directly, plugin or no plugin.
+- **Files** lists what is in the torrent before anything is downloaded. Videos
+  start ticked, in episode order; the subtitle files that belong to a ticked
+  video come along. A torrent with several files gets a folder of its own.
+- **Transfers** shows each torrent's progress, speed and peers, with
+  **Pause**, **Folder** and **Remove**. Remove asks whether to keep the files;
+  keeping them also clears away the empty placeholders of files you did not
+  choose. Torrents carry on the next time Vendyr opens.
+- **Held to one network.** Under **Torrent network** you choose the adapter
+  torrents may use, by the name Windows shows for it. Every peer, tracker and
+  DHT connection, and every search, is bound to that adapter:
+  - With a VPN's adapter chosen, torrents only run while that VPN is
+    connected. If it drops, the engine stops, and it starts again when the
+    VPN is back. Nothing goes out another way in between.
+  - With nothing chosen, a connected VPN is taken and becomes the choice.
+    With no VPN connected, nothing starts until you choose.
+  - **Any network (no VPN)** is there if that is what you want.
+- **Port forwarding** on Proton VPN: Vendyr asks the VPN's gateway for a
+  forwarded port and listens on it, so peers can connect in.
+- **Speed limits** for download and upload, and whether finished torrents
+  **keep sharing** while Vendyr is open.
+
+A finished torrent raises the same notification a finished queue does.
+
+Only download what you have the right to.
+
 ## Requirements
 
 | | |
@@ -148,6 +192,14 @@ you make it.
 | **Appearance** | Background image, how far it is dimmed, dynamic theme |
 | **Advanced** | Decryption device, FFmpeg path, extra FFmpeg arguments, keep raw files, the finish notification |
 | **Updates** | Whether a newer release exists, Update now, Check now, and the check-at-start switch |
+
+With **Torrents** chosen, the account, source, output and encoding sections
+make way for two of its own:
+
+| Section | What is in it |
+|---|---|
+| **Torrent network** | The adapter torrents are held to, what is carrying them right now, port forwarding |
+| **Torrents** | Save-to folder (default: `Torrents` in the output folder), download and upload limits, keep sharing |
 
 A relative save-to folder such as `downloads` means beside the program.
 A change made while a queue is running applies from the next episode on.
@@ -199,11 +251,39 @@ vendyr --cr [options] <episode-url|season-url|series-url|GUID>...
 Apart from `--cookie`, these apply to that run only and do not change what the
 window is set to.
 
+### Torrents
+
+```
+vendyr --torrent <magnet|link|file|hash>       download a torrent
+    --files 0,2,5       only these files, by the numbers --torrent-info shows
+    --to <folder>       save here instead of the torrents folder
+vendyr --torrent-info <magnet|link|file|hash>  list a torrent's files
+vendyr --torrent-search <words>                search with a plugin
+    --plugin <name>     which plugin (default: the first)
+    --category <name>   one of the plugin's categories (default: all)
+vendyr --plugins                               list the search plugins
+vendyr --adapters                              list the network adapters
+
+    --interface <name>  hold torrent traffic to this adapter, this run
+    --any-network       use any network (no VPN), this run
+```
+
+With neither of the last two, the command line uses the adapter chosen in the
+window, else a connected VPN, and refuses to start without one. Only one
+Vendyr at a time can run torrents on a profile: close the window first, or the
+command says so.
+
 ## Building
 
 ```
 cargo build --release
 ```
+
+The torrent engine (`crates/torrent`) and the search plugins
+(`crates/search`) build as part of it, with two patched rqbit crates from
+`third_party/` (see `third_party/README.md` for what was changed: binding to a
+network adapter on Windows). The Lua interpreter for script plugins is compiled
+from source, so a C compiler is needed.
 
 The executable lands in `target/release/vendyr.exe`. The release build is a
 windows-subsystem program, so opening the window shows no console; in
@@ -226,5 +306,17 @@ All beside the executable:
 | `vendyr.log` | The run log |
 | `vendyr.pace.json` | The count of recent Crunchyroll playback requests, for pacing |
 | `cdms/` | The unpacked device files |
+| `torrents/` | The torrent list, resume data and DHT nodes |
+| `plugins/` | The search plugins you add |
 
 Setting `VENDYR_HOME` puts them somewhere else.
+
+## Credits
+
+- The torrent engine is [rqbit](https://github.com/ikatson/rqbit) by Igor
+  Katson, Apache-2.0. Two of its crates are carried in `third_party/` with
+  changes, each under its own licence; `third_party/README.md` lists them.
+- The torrent engine wrapper and the search plugins come from
+  [VRV (REBORN MP)](https://github.com/K0NL/VRV-REBORN-MP).
+- Script plugins run on [Lua](https://www.lua.org/) 5.4 through
+  [mlua](https://github.com/mlua-rs/mlua).

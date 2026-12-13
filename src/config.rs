@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Which service the window opens on: "hidive" or "crunchyroll".
+    /// Which source the window opens on: "hidive", "crunchyroll" or "torrents".
     pub service: String,
     /// Crunchyroll's `etp_rt` refresh cookie from a browser session.
     pub etp_rt: String,
@@ -80,6 +80,22 @@ pub struct Config {
     /// What was last searched for on each service, put back on start.
     pub last_search_hidive: String,
     pub last_search_crunchyroll: String,
+    pub last_search_torrents: String,
+    /// Where torrents are saved. Blank: "Torrents" in the output folder.
+    pub torrent_dir: String,
+    /// The network adapter all torrent traffic is held to, by the name
+    /// Windows shows (e.g. "ProtonVPN"). "" = not chosen yet (a connected VPN
+    /// is taken, and nothing starts without one), "*" = any network.
+    pub torrent_interface: String,
+    /// Torrent speed limits in KiB/s; 0 = no limit.
+    pub torrent_up_kib: u32,
+    pub torrent_down_kib: u32,
+    /// Keep uploading finished torrents while the app is open.
+    pub torrent_seed: bool,
+    /// Ask a Proton VPN gateway to forward a port, so peers can connect in.
+    pub torrent_port_forward: bool,
+    /// The search plugin last used, by its file name.
+    pub torrent_plugin: String,
 }
 
 impl Config {
@@ -138,6 +154,14 @@ impl Default for Config {
             window_maximized: false,
             last_search_hidive: String::new(),
             last_search_crunchyroll: String::new(),
+            last_search_torrents: String::new(),
+            torrent_dir: String::new(),
+            torrent_interface: String::new(),
+            torrent_up_kib: 0,
+            torrent_down_kib: 0,
+            torrent_seed: true,
+            torrent_port_forward: true,
+            torrent_plugin: String::new(),
         }
     }
 }

@@ -39,6 +39,8 @@ mod progress;
 mod queue;
 mod runlog;
 mod theme;
+mod torrent_view;
+mod torrents;
 mod update;
 
 use config::Config;
@@ -131,6 +133,16 @@ fn main() {
         return;
     }
     ensure_console_for_cli();
+
+    // Torrent commands run before the async runtime exists: the torrent
+    // engine brings its own.
+    if let Some(result) = torrents::cli(&args) {
+        if let Err(e) = result {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1062,7 +1074,7 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 
 fn print_help() {
     println!(
-        "vendyr {VERSION} — HIDIVE and Crunchyroll to MKV downloader\n
+        "vendyr {VERSION} — HIDIVE and Crunchyroll to MKV downloader, and a torrent client\n
 usage:\n
 ");
     println!("  --probe <query|vodId>   run the full DRM chain test and exit\n");
@@ -1074,4 +1086,5 @@ usage:\n
     println!("  --update [--force]      install the latest release over this program\n");
     println!("  --version | --help\n\n");
     println!("With no --hidive-login, a guest session is used (free content only).\n");
+    torrents::print_help();
 }

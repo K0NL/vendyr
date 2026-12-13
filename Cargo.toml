@@ -1,10 +1,29 @@
 [package]
 name = "vendyr"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2021"
-description = "HIDIVE and Crunchyroll episode downloader: DASH + Widevine + FFmpeg, output MKV"
+description = "HIDIVE and Crunchyroll episode downloader (DASH + Widevine + FFmpeg, output MKV) with a torrent client (rqbit)"
+
+[workspace]
+# crates/torrent and crates/search are shared with VRV (REBORN MP) and kept
+# as they are there, so a fix made in one project can be copied to the other.
+members = ["crates/torrent", "crates/search"]
+# third_party/* are patched copies of crates.io crates (see [patch] below).
+exclude = ["third_party"]
+
+[workspace.package]
+edition = "2024"
+
+# rqbit (the torrent engine) with Windows support for binding to a network
+# interface, e.g. a VPN's. See third_party/README.md for what changed.
+[patch.crates-io]
+librqbit = { path = "third_party/librqbit" }
+librqbit-dualstack-sockets = { path = "third_party/librqbit-dualstack-sockets" }
 
 [dependencies]
+# the torrent engine (rqbit) and the search plugins that find torrents
+torrent = { path = "crates/torrent" }
+search = { path = "crates/search" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 roxmltree = "0.21.2"

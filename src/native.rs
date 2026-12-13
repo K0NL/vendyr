@@ -367,6 +367,44 @@ pub fn work_area() -> Option<(i32, i32, i32, i32)> {
     None
 }
 
+/// The window that has the user's attention right now, as a number to hand
+/// back to [`step_back`]. 0: none.
+#[cfg(windows)]
+pub fn foreground_window() -> usize {
+    unsafe { shell::GetForegroundWindow() as usize }
+}
+
+#[cfg(not(windows))]
+pub fn foreground_window() -> usize {
+    0
+}
+
+/// For test runs: put this program's window behind every other one and give
+/// the keyboard back to `previous`, the window that had it before this
+/// program opened, so a window opened to be looked at by a test does not
+/// land on top of what the user is doing. False until the window exists.
+#[cfg(windows)]
+pub fn step_back(previous: usize) -> bool {
+    extern "system" {
+        fn SetWindowPos(hwnd: shell::Hwnd, after: shell::Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn SetForegroundWindow(hwnd: shell::Hwnd) -> i32;
+    }
+    let Some(ours) = shell::main_window() else { return false };
+    unsafe {
+        // after HWND_BOTTOM (1); SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        SetWindowPos(ours, 1 as shell::Hwnd, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        if previous != 0 && previous != ours as usize {
+            SetForegroundWindow(previous as shell::Hwnd);
+        }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn step_back(_previous: usize) -> bool {
+    true
+}
+
 /// Whether this program's window is the one the user is looking at.
 #[cfg(windows)]
 pub fn window_in_front() -> bool {
