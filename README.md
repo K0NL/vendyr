@@ -59,6 +59,13 @@ episode metadata.
   progress, with its top edge filling as the whole queue advances, and a
   closing line that repeats anything worth knowing.
 - **A run log**, `vendyr.log`, beside the program.
+- **An update check.** When the window opens it asks this project's GitLab
+  page for the latest release. If a newer one exists, a notice appears beside
+  the name at the top; clicking it opens the release page in your browser.
+  It is one request carrying the app's name and version and nothing else.
+  Nothing is downloaded or installed, and **Updates**, at the bottom of the
+  settings, has a **Check now** button and a switch to turn the check at
+  start off. The command-line mode never checks.
 
 ### Crunchyroll only
 
@@ -122,6 +129,7 @@ you make it.
 | **Encoding** | Video encoder (Copy by default) with quality, preset and bit depth; audio re-encode and bitrate |
 | **Appearance** | Background image, how far it is dimmed, dynamic theme |
 | **Advanced** | Decryption device, FFmpeg path, extra FFmpeg arguments, keep raw files |
+| **Updates** | Whether a newer release exists, Check now, and the check-at-start switch |
 
 A relative save-to folder such as `downloads` means beside the program.
 

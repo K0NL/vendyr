@@ -23,7 +23,7 @@ use crate::cr_api::{self, UrlType};
 use crate::hidive_auth::HidiveAuth;
 use crate::progress::{self, GuiEvent};
 use crate::queue::{self, Queued};
-use crate::{cdms, cr_auth, crunchy, hidive_api, http, mux, native, runlog};
+use crate::{cdms, cr_auth, crunchy, hidive_api, http, mux, native, runlog, update};
 
 // ---------------------------------------------------------------------------
 // What the dropdowns offer
@@ -850,6 +850,56 @@ fn apply_appearance(ui: &AppWindow, cfg: &Config) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Updates
+// ---------------------------------------------------------------------------
+
+/// What the Updates section says once a check has come back.
+fn update_status(result: &Result<Option<update::Release>, String>) -> String {
+    match result {
+        Ok(Some(release)) => format!("{} is available. You have v{}.", release.tag, env!("CARGO_PKG_VERSION")),
+        Ok(None) => format!("You have the latest version, v{}.", env!("CARGO_PKG_VERSION")),
+        Err(why) => format!("Could not check for updates: {why}."),
+    }
+}
+
+/// Ask whether a newer release exists, off the UI thread, and show the
+/// answer. `asked` is whether the user pressed the button: a check made
+/// unprompted at start-up stays out of the status bar unless it finds
+/// something, so a machine that is simply offline is not nagged about it.
+fn check_for_update(ui: &AppWindow, sh: &Shared, page: &Arc<Mutex<String>>, asked: bool) {
+    ui.set_update_checking(true);
+    let weak = ui.as_weak();
+    let page = Arc::clone(page);
+    sh.rt.spawn(async move {
+        let result = update::check(env!("CARGO_PKG_VERSION")).await;
+        let status = update_status(&result);
+        runlog::line(&format!("update check: {status}"));
+        on_ui(&weak, move |ui| {
+            ui.set_update_checking(false);
+            ui.set_update_status(status.as_str().into());
+            match &result {
+                Ok(Some(release)) => {
+                    *page.lock().unwrap() = release.page.clone();
+                    ui.set_update_tag(release.tag.as_str().into());
+                    // never over the top of a run's own progress
+                    if asked || !ui.get_busy() {
+                        ui.set_status_text(
+                            format!("{} is available \u{2014} see Updates, or the notice by the name.", release.tag).into(),
+                        );
+                    }
+                }
+                Ok(None) => ui.set_update_tag("".into()),
+                // a failed check says nothing about what was known before
+                Err(_) => {}
+            }
+            if asked && !matches!(result, Ok(Some(_))) && !ui.get_busy() {
+                ui.set_status_text(status.into());
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
 // A running queue, as the window shows it
 // ---------------------------------------------------------------------------
 
@@ -1564,6 +1614,46 @@ pub fn run_gui() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // ---- Updates: ask at start if allowed, and whenever asked ----
+    {
+        // where the notice leads once a newer release is known
+        let page = Arc::new(Mutex::new(update::RELEASES_PAGE.to_string()));
+        ui.set_check_updates(cfg.check_updates);
+        ui.set_update_status(
+            if cfg.check_updates { "Not checked yet." } else { "Not checked. Checking at start is off." }.into(),
+        );
+
+        let weak = ui.as_weak();
+        let sh2 = Arc::clone(&sh);
+        let page_for_check = Arc::clone(&page);
+        ui.on_check_update_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                check_for_update(&ui, &sh2, &page_for_check, true);
+            }
+        });
+
+        let weak = ui.as_weak();
+        let page_for_open = Arc::clone(&page);
+        ui.on_open_update_clicked(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let url = page_for_open.lock().unwrap().clone();
+            if let Err(why) = native::open_url(&url) {
+                ui.set_status_text(why.into());
+            }
+        });
+
+        let weak = ui.as_weak();
+        ui.on_update_setting_changed(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let on = ui.get_check_updates();
+            config::update(|c| c.check_updates = on);
+        });
+
+        if cfg.check_updates {
+            check_for_update(&ui, &sh, &page, false);
+        }
+    }
+
     let result = ui.run();
     drop(timer);
     runtime.shutdown_background();
@@ -1586,6 +1676,18 @@ mod tests {
         );
         let all = eps(&["S01E01", "S01E02", "S01E03", "S01E04"]);
         assert_eq!(summarise_note("no ja-JP subtitles", &all), "no ja-JP subtitles on 4 episodes");
+    }
+
+    #[test]
+    fn each_outcome_of_an_update_check_is_said_plainly() {
+        let now = env!("CARGO_PKG_VERSION");
+        let newer = Ok(Some(update::Release { tag: "v99.0.0".into(), page: String::new() }));
+        assert_eq!(update_status(&newer), format!("v99.0.0 is available. You have v{now}."));
+        assert_eq!(update_status(&Ok(None)), format!("You have the latest version, v{now}."));
+        assert_eq!(
+            update_status(&Err("could not reach gitlab.com".into())),
+            "Could not check for updates: could not reach gitlab.com."
+        );
     }
 
     #[test]

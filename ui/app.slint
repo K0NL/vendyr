@@ -560,6 +560,12 @@ export component AppWindow inherits Window {
     in-out property <float>  background-dim: 0.55;
     in-out property <bool>   match-theme: true;
 
+    // ─── updates ─────────────────────────────────────────────────
+    in property <string>     update-tag;
+    in property <string>     update-status;
+    in property <bool>       update-checking;
+    in-out property <bool>   check-updates: true;
+
     callback service-changed(int);
     callback connect-clicked;
     callback signout-clicked;
@@ -579,6 +585,9 @@ export component AppWindow inherits Window {
     callback pick-background-clicked;
     callback clear-background-clicked;
     callback appearance-changed;
+    callback check-update-clicked;
+    callback open-update-clicked;
+    callback update-setting-changed;
 
     property <bool> crunchyroll: root.service == 1;
 
@@ -661,6 +670,33 @@ export component AppWindow inherits Window {
                             text: root.app-version;
                             color: Theme.fg-dim;
                             font-size: 9px;
+                        }
+                    }
+                    // Shown only once a newer release is known. Opens its page.
+                    if root.update-tag != "": VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 24px;
+                            width: pill-text.preferred-width + 22px;
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: pill-touch.has-hover ? Theme.accent-lit : Theme.accent;
+                            background: pill-touch.has-hover ? Theme.accent.with-alpha(0.30) : Theme.accent-soft;
+                            animate background, border-color { duration: 120ms; }
+
+                            pill-text := Text {
+                                x: 11px;
+                                height: 100%;
+                                vertical-alignment: center;
+                                text: root.update-tag + " available";
+                                color: Theme.fg;
+                                font-size: 10px;
+                                font-weight: 600;
+                            }
+                            pill-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-update-clicked(); }
+                            }
                         }
                     }
                 }
@@ -1539,6 +1575,54 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     InfoBubble {
                                         tip: "Leave the encrypted segments and intermediate files on disk after muxing.";
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Section {
+                            title: "UPDATES";
+                            summary: root.update-tag != "" ? root.update-tag + " available" : root.app-version;
+                            collapsible: true;
+                            open: false;
+
+                            Text {
+                                text: root.update-status;
+                                color: root.update-tag != "" ? Theme.fg : Theme.fg-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                GhostButton {
+                                    text: root.update-checking ? "Checking\u{2026}" : "Check now";
+                                    width: 96px;
+                                    enabled: !root.update-checking;
+                                    clicked => { root.check-update-clicked(); }
+                                }
+                                if root.update-tag != "": AccentButton {
+                                    text: "Open release page";
+                                    width: 140px;
+                                    clicked => { root.open-update-clicked(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Toggle {
+                                    text: "Check when the app starts";
+                                    checked <=> root.check-updates;
+                                    toggled => { root.update-setting-changed(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "Asks the project's GitLab page for the latest release, once, when the window opens. It sends the app's name and version and nothing else. Nothing is downloaded or installed: you are only told, and can open the release page.";
                                     }
                                 }
                             }

@@ -10,13 +10,13 @@
 
 /// Where the latest release is described. The project's GitLab home is
 /// public, so this needs no token; the GitHub copy is private and would.
-const LATEST_URL: &str = "https://gitlab.com/api/v4/projects/K0NL1%2Fsylarys/releases/permalink/latest";
+const LATEST_URL: &str = "https://gitlab.com/api/v4/projects/K0NL1%2Fvendyr/releases/permalink/latest";
 
 /// The only place a release link is allowed to lead.
-const PROJECT_PAGES: &str = "https://gitlab.com/K0NL1/sylarys/";
+const PROJECT_PAGES: &str = "https://gitlab.com/K0NL1/vendyr/";
 
 /// Where to send someone when the answer names no usable page of its own.
-pub const RELEASES_PAGE: &str = "https://gitlab.com/K0NL1/sylarys/-/releases";
+pub const RELEASES_PAGE: &str = "https://gitlab.com/K0NL1/vendyr/-/releases";
 
 /// A published release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub fn parse_release(json: &str) -> Option<Release> {
 /// answered.
 pub async fn check(current: &str) -> Result<Option<Release>, String> {
     let client = reqwest::Client::builder()
-        .user_agent(concat!("sylarys/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("vendyr/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
@@ -107,7 +107,7 @@ mod tests {
         "name": "v0.5.1 - Skip markers as chapters",
         "tag_name": "v0.5.1",
         "upcoming_release": false,
-        "_links": {"self": "https://gitlab.com/K0NL1/sylarys/-/releases/v0.5.1"}
+        "_links": {"self": "https://gitlab.com/K0NL1/vendyr/-/releases/v0.5.1"}
     }"#;
 
     #[test]
@@ -148,7 +148,7 @@ mod tests {
             parse_release(ANSWER),
             Some(Release {
                 tag: "v0.5.1".to_string(),
-                page: "https://gitlab.com/K0NL1/sylarys/-/releases/v0.5.1".to_string(),
+                page: "https://gitlab.com/K0NL1/vendyr/-/releases/v0.5.1".to_string(),
             })
         );
     }
@@ -158,9 +158,9 @@ mod tests {
         for link in [
             "https://example.com/sylarys/-/releases/v9.9.9",
             "https://gitlab.com/someone-else/sylarys/-/releases/v9.9.9",
-            "http://gitlab.com/K0NL1/sylarys/-/releases/v9.9.9",
+            "http://gitlab.com/K0NL1/vendyr/-/releases/v9.9.9",
             "file:///C:/Windows/System32/calc.exe",
-            "https://gitlab.com/K0NL1/sylarys/ --flag",
+            "https://gitlab.com/K0NL1/vendyr/ --flag",
         ] {
             let json = format!(r#"{{"tag_name":"v9.9.9","_links":{{"self":"{link}"}}}}"#);
             assert_eq!(parse_release(&json).unwrap().page, RELEASES_PAGE, "{link}");
