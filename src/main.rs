@@ -711,33 +711,45 @@ pub(crate) async fn download_episode(
     progress::check_cancel()?;
     progress::stage("Fetching subtitles", 0.88, 0.90);
     let mut sub_files: Vec<(PathBuf, String)> = Vec::new();
-    for st in &dash.subtitles {
-        if st.format != "vtt" {
-            continue;
+    if !cfg.subs_langs.is_empty() {
+        // only the vtt tracks can be used, so only they count as offered
+        let offered: Vec<String> =
+            dash.subtitles.iter().filter(|st| st.format == "vtt").map(|st| st.language.clone()).collect();
+
+        // Say what the episode carries and name each requested language it
+        // lacks, now and in the closing summary: skipped quietly, a missing
+        // language looks exactly like one that was never asked for.
+        let listed = if offered.is_empty() { "none".to_string() } else { offered.join(", ") };
+        println!("subtitle tracks offered: {listed}");
+        progress::emit(progress::GuiEvent::Status(format!("subtitle tracks offered: {listed}")));
+        for lang in missing_subtitle_langs(&cfg.subs_langs, &offered) {
+            println!("no {lang} subtitles on this episode");
+            progress::emit(progress::GuiEvent::Status(format!("no {lang} subtitles on this episode")));
+            progress::note(&format!("no {lang} subtitles"), episode_tag);
         }
-        let want = cfg.subs_langs.iter().any(|l| {
-            let l = l.to_lowercase();
-            st.language.to_lowercase().contains(&l)
-        });
-        if !want {
-            continue;
-        }
-        // Muxed into the output below, so it stays with the other
-        // intermediates instead of being left beside the finished file.
-        let dest = work.join(mux::sanitize_filename(&format!("subs_{}.vtt", st.language)));
-        match http.get(&st.url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                match resp.bytes().await {
-                    Ok(bytes) => {
-                        if std::fs::write(&dest, &bytes).is_ok() {
-                            sub_files.push((dest, st.language.clone()));
-                        }
-                    }
-                    Err(e) => eprintln!("subtitle read error: {e}"),
+
+        for st in dash.subtitles.iter().filter(|st| st.format == "vtt" && subtitle_wanted(&st.language, &cfg.subs_langs)) {
+            // Muxed into the output below, so it stays with the other
+            // intermediates instead of being left beside the finished file.
+            let dest = work.join(mux::sanitize_filename(&format!("subs_{}.vtt", st.language)));
+            let fetched = match http.get(&st.url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(bytes) => std::fs::write(&dest, &bytes).map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                },
+                Ok(resp) => Err(format!("HTTP {}", resp.status().as_u16())),
+                Err(e) => Err(e.to_string()),
+            };
+            match fetched {
+                Ok(()) => sub_files.push((dest, st.language.clone())),
+                // a track that is offered but would not come down is worth
+                // knowing about too: the file is finished without it
+                Err(e) => {
+                    eprintln!("subtitle {} failed: {e}", st.language);
+                    progress::emit(progress::GuiEvent::Status(format!("{} subtitles could not be fetched: {e}", st.language)));
+                    progress::note(&format!("{} subtitles could not be fetched", st.language), episode_tag);
                 }
             }
-            Ok(resp) => eprintln!("subtitle HTTP {} for {}", resp.status(), st.language),
-            Err(e) => eprintln!("subtitle fetch error: {e}"),
         }
     }
 
@@ -833,6 +845,73 @@ fn same_language(a: &str, b: &str) -> bool {
     let (la, ra) = parts(a);
     let (lb, rb) = parts(b);
     !la.is_empty() && la == lb && (ra.is_empty() || rb.is_empty() || ra == rb)
+}
+
+/// Whether a subtitle track is in one of the languages asked for. A requested
+/// "en" takes "en-US"; two tags for the same language match however they are
+/// spelt, as with audio.
+fn subtitle_wanted(language: &str, wanted: &[String]) -> bool {
+    let offered = language.to_lowercase();
+    wanted.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).any(|w| offered.contains(&w.to_lowercase()) || same_language(language, w))
+}
+
+/// The requested subtitle languages that none of the offered tracks covers,
+/// in the order they were asked for.
+fn missing_subtitle_langs(wanted: &[String], offered: &[String]) -> Vec<String> {
+    wanted
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty())
+        .filter(|w| !offered.iter().any(|o| subtitle_wanted(o, &[w.to_string()])))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod subtitle_choice_tests {
+    use super::*;
+
+    fn langs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_language_the_episode_lacks_is_named_and_one_it_has_is_not() {
+        let offered = langs(&["en-US", "es-419"]);
+        assert_eq!(missing_subtitle_langs(&langs(&["en-US", "ja-JP"]), &offered), ["ja-JP"]);
+        assert!(missing_subtitle_langs(&langs(&["en-US"]), &offered).is_empty());
+        assert_eq!(missing_subtitle_langs(&langs(&["ja-JP", "de-DE"]), &offered), ["ja-JP", "de-DE"], "in the order asked for");
+    }
+
+    #[test]
+    fn every_requested_language_is_missing_from_an_episode_with_no_subtitles() {
+        assert_eq!(missing_subtitle_langs(&langs(&["en-US", "ja-JP"]), &[]), ["en-US", "ja-JP"]);
+        assert!(missing_subtitle_langs(&[], &[]).is_empty(), "nothing asked for, nothing missing");
+        assert!(missing_subtitle_langs(&langs(&["", "  "]), &[]).is_empty(), "a blank entry is not a language");
+    }
+
+    #[test]
+    fn tags_for_one_language_count_as_present_however_they_are_spelt() {
+        assert!(missing_subtitle_langs(&langs(&["en-US"]), &langs(&["en"])).is_empty());
+        assert!(missing_subtitle_langs(&langs(&["en"]), &langs(&["en-US"])).is_empty());
+        assert!(missing_subtitle_langs(&langs(&["ja-JP"]), &langs(&["jpn"])).is_empty());
+        assert!(missing_subtitle_langs(&langs(&["EN-us"]), &langs(&["en-US"])).is_empty());
+    }
+
+    #[test]
+    fn a_different_region_of_the_same_language_does_not_stand_in() {
+        assert_eq!(missing_subtitle_langs(&langs(&["es-ES"]), &langs(&["es-419"])), ["es-ES"]);
+        assert_eq!(missing_subtitle_langs(&langs(&["pt-PT"]), &langs(&["pt-BR", "en-US"])), ["pt-PT"]);
+    }
+
+    #[test]
+    fn only_tracks_in_a_requested_language_are_taken() {
+        let wanted = langs(&["en-US", "ja-JP"]);
+        assert!(subtitle_wanted("en-US", &wanted));
+        assert!(subtitle_wanted("ja-JP", &wanted));
+        assert!(!subtitle_wanted("es-419", &wanted));
+        assert!(!subtitle_wanted("en-US", &[]));
+    }
 }
 
 /// The audio tracks to keep from a manifest, the main one first: the wanted
