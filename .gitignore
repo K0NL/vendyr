@@ -1,0 +1,23 @@
+/target/
+/.cargo-home/
+
+# build artifacts and logs
+*.log
+build_log.txt
+
+# runtime data — vendyr.json holds the HIDIVE session and the Crunchyroll
+# cookie, never commit it
+vendyr.json
+vendyr.pace.json
+manifest_dump.xml
+playback_dump.json
+
+# downloaded content
+/downloads/
+
+# packaged distributions (rebuilt from source; also carry vendyr.json)
+/dist/
+*.zip
+
+# a spare device file; the ones the build uses are in cdms/
+/wvd_best.wvd

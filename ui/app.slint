@@ -1,0 +1,1673 @@
+import { ComboBox, LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";
+
+export struct ResultRow {
+    title: string,
+    id: string,
+}
+
+// One row in the episode queue. `status` is "", "run", "ok", "fail" or "have".
+export struct EpisodeRow {
+    title: string,
+    meta: string,
+    status: string,
+    selected: bool,
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Vendyr — near-black surfaces, the logo's electric blue as the one accent.
+//  These are the defaults: the colours are replaced at run time when they
+//  follow a background image.
+// ═══════════════════════════════════════════════════════════════════════
+
+export global Theme {
+    in-out property <color> bg:            #08090e;
+    in-out property <color> surface:       #0e1018;
+    in-out property <color> raised:        #161925;
+    in-out property <color> hover:         #ffffff0a;
+    in-out property <color> border:        #1f2333;
+    in-out property <color> border-strong: #303650;
+
+    in-out property <color> fg:            #eceef6;
+    in-out property <color> fg-muted:      #9aa0b8;
+    in-out property <color> fg-dim:        #60667e;
+
+    in-out property <color> accent:        #2b65f5;
+    in-out property <color> accent-lit:    #4f86ff;
+    in-out property <color> accent-press:  #1c4ac8;
+    in-out property <color> accent-soft:   #2b65f524;
+    in-out property <color> green:         #3ddc97;
+    in-out property <color> green-soft:    #3ddc971f;
+    in-out property <color> red:           #ff6b81;
+    in-out property <color> red-soft:      #ff6b811f;
+    // below 1 once a background image is set, so it shows through the panels
+    in-out property <float> panel-opacity: 1.0;
+}
+
+// ─── Primary action ─────────────────────────────────────────────────
+component AccentButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 32px;
+    min-width: 72px;
+    border-radius: 8px;
+    // Light at the top-left running to deep at the bottom-right, so the
+    // button reads as lit from above. Hover lifts the whole ramp a step and
+    // pressing drops it one. A soft glow of the same colour sits underneath.
+    background: !root.enabled   ? Theme.raised
+              : touch.pressed   ? @linear-gradient(160deg, Theme.accent 0%, Theme.accent-press 100%)
+              : touch.has-hover ? @linear-gradient(160deg, Theme.accent-lit.brighter(0.25) 0%, Theme.accent-lit 55%, Theme.accent 100%)
+              :                   @linear-gradient(160deg, Theme.accent-lit 0%, Theme.accent 55%, Theme.accent-press 100%);
+    drop-shadow-color: !root.enabled   ? transparent
+                     : touch.has-hover ? Theme.accent.with-alpha(0.60)
+                     :                   Theme.accent.with-alpha(0.32);
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 2px;
+
+    animate drop-shadow-color { duration: 150ms; }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+    Text {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: root.text;
+        color: root.enabled ? #ffffff : Theme.fg-dim;
+        font-size: 12px;
+        font-weight: 600;
+    }
+}
+
+// ─── Secondary action ───────────────────────────────────────────────
+component GhostButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 32px;
+    min-width: 48px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover && root.enabled ? Theme.border-strong : Theme.border;
+    background: touch.pressed && root.enabled   ? #ffffff14
+              : touch.has-hover && root.enabled ? Theme.hover
+              :                                   Theme.raised;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    animate border-color, background { duration: 120ms; }
+    animate opacity { duration: 150ms; }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+    Text {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: root.text;
+        color: Theme.fg;
+        font-size: 11px;
+    }
+}
+
+// ─── On/off toggle ──────────────────────────────────────────────────
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled;
+
+    height: 22px;
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.border-strong;
+                // deep where the knob came from, bright where it now sits
+                background: root.checked
+                    ? @linear-gradient(90deg, Theme.accent-press 0%, Theme.accent 45%, Theme.accent-lit 100%)
+                    : Theme.raised;
+                animate border-color { duration: 140ms; }
+
+                Rectangle {
+                    x: root.checked ? 19px : 3px;
+                    y: 3px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: root.checked ? #ffffff : Theme.fg-muted;
+                    animate x { duration: 140ms; easing: ease-out; }
+                    animate background { duration: 140ms; }
+                }
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.fg;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.checked = !root.checked;
+                root.toggled();
+            }
+        }
+    }
+}
+
+// ─── Connection dot ─────────────────────────────────────────────────
+component StatusDot inherits Rectangle {
+    in property <bool> active: false;
+
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: active ? Theme.green : Theme.fg-dim;
+    drop-shadow-color: active ? Theme.green.with-alpha(0.6) : transparent;
+    drop-shadow-blur: 6px;
+    animate background, drop-shadow-color { duration: 300ms; }
+}
+
+// ─── Info bubble: click the "i" for an explanation ──────────────────
+component InfoBubble inherits Rectangle {
+    in property <string> tip;
+
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.fg-muted : Theme.border-strong;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate border-color, background { duration: 120ms; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { info-popup.show(); }
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: "i";
+        color: touch.has-hover ? Theme.fg : Theme.fg-muted;
+        font-size: 9px;
+        font-weight: 700;
+        font-italic: true;
+        animate color { duration: 120ms; }
+    }
+
+    // The settings live against the window's right edge, so the bubble
+    // opens leftwards, over the queue, where there is always room.
+    info-popup := PopupWindow {
+        x: -292px;
+        y: -8px;
+        width: 284px;
+        // Grows with the text: tips run from one line to several, and a fixed
+        // height clips the longer ones without any sign that it has.
+        height: tiptext.preferred-height + 20px;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 10px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-color: #00000080;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 4px;
+
+            tiptext := Text {
+                x: 12px;
+                y: 10px;
+                width: parent.width - 24px;
+                text: root.tip;
+                color: Theme.fg;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// ─── A label, an optional info bubble, and the control beneath ──────
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> tip;
+
+    spacing: 6px;
+    preferred-width: 0px;
+
+    HorizontalLayout {
+        height: 16px;
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            text: root.label;
+            color: Theme.fg-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        if root.tip != "": InfoBubble { tip: root.tip; }
+    }
+    @children
+}
+
+// ─── Content that slides open and shut ──────────────────────────────
+component Reveal inherits Rectangle {
+    in property <bool> open: true;
+    // space above the content, inside the clip so it closes with it
+    in property <length> gap: 0px;
+
+    clip: true;
+    height: root.open ? body.preferred-height : 0px;
+    animate height { duration: 180ms; easing: ease-out; }
+
+    body := VerticalLayout {
+        y: 0;
+        height: self.preferred-height;
+        padding-top: root.gap;
+        @children
+    }
+}
+
+// ─── A titled group of settings, optionally collapsible ─────────────
+component Section inherits VerticalLayout {
+    in property <string> title;
+    in property <string> summary;
+    in property <bool> collapsible: false;
+    in-out property <bool> open: true;
+
+    spacing: 0;
+
+    Rectangle {
+        height: 32px;
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            Text {
+                text: root.title;
+                color: Theme.fg-dim;
+                font-size: 10px;
+                font-weight: 700;
+                letter-spacing: 1.4px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.collapsible && !root.open ? root.summary : "";
+                color: Theme.fg-dim;
+                font-size: 10px;
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.collapsible: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    if root.open: Path {
+                        width: 10px;
+                        height: 10px;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        commands: "M 2 3.5 L 5 6.5 L 8 3.5";
+                        stroke: head-touch.has-hover ? Theme.fg : Theme.fg-muted;
+                        stroke-width: 1.5px;
+                        fill: transparent;
+                    }
+                    if !root.open: Path {
+                        width: 10px;
+                        height: 10px;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        commands: "M 3.5 2 L 6.5 5 L 3.5 8";
+                        stroke: head-touch.has-hover ? Theme.fg : Theme.fg-muted;
+                        stroke-width: 1.5px;
+                        fill: transparent;
+                    }
+                }
+            }
+        }
+
+        head-touch := TouchArea {
+            mouse-cursor: root.collapsible ? pointer : default;
+            clicked => { if root.collapsible { root.open = !root.open; } }
+        }
+    }
+
+    Rectangle {
+        clip: true;
+        height: root.open ? body.preferred-height : 0px;
+        animate height { duration: 180ms; easing: ease-out; }
+
+        body := VerticalLayout {
+            y: 0;
+            height: self.preferred-height;
+            spacing: 12px;
+            padding-bottom: 14px;
+            @children
+        }
+    }
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+// ─── The switch between the two services ────────────────────────────
+component ServiceSwitch inherits Rectangle {
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    in property <[string]> names: ["HIDIVE", "Crunchyroll"];
+    callback changed(int);
+
+    width: 224px;
+    height: 34px;
+    border-radius: 17px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.border;
+    opacity: root.enabled ? 1.0 : 0.55;
+    animate opacity { duration: 150ms; }
+
+    // the lit half, which slides across to whichever service is chosen
+    Rectangle {
+        x: root.current == 0 ? 3px : root.width / 2 + 1px;
+        y: 3px;
+        width: root.width / 2 - 4px;
+        height: root.height - 6px;
+        border-radius: self.height / 2;
+        background: @linear-gradient(160deg, Theme.accent-lit 0%, Theme.accent 55%, Theme.accent-press 100%);
+        drop-shadow-color: Theme.accent.with-alpha(0.40);
+        drop-shadow-blur: 12px;
+        animate x { duration: 200ms; easing: ease-out; }
+    }
+
+    HorizontalLayout {
+        for name[i] in root.names: Rectangle {
+            Text {
+                width: 100%;
+                height: 100%;
+                text: name;
+                color: i == root.current ? #ffffff : seg-touch.has-hover && root.enabled ? Theme.fg : Theme.fg-muted;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                animate color { duration: 150ms; }
+            }
+            seg-touch := TouchArea {
+                mouse-cursor: root.enabled && i != root.current ? pointer : default;
+                clicked => {
+                    if root.enabled && i != root.current {
+                        root.current = i;
+                        root.changed(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── The tick box of a queue row ────────────────────────────────────
+component TickBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> dimmed;
+
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.border-strong;
+    background: root.checked
+        ? @linear-gradient(160deg, Theme.accent-lit 0%, Theme.accent-press 100%)
+        : transparent;
+    opacity: root.dimmed ? 0.5 : 1.0;
+    animate border-color { duration: 100ms; }
+
+    if root.checked: Path {
+        x: 3px;
+        y: 3px;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.6";
+        stroke: #ffffff;
+        stroke-width: 1.7px;
+        fill: transparent;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Main window
+// ═══════════════════════════════════════════════════════════════════════
+
+export component AppWindow inherits Window {
+    title: "Vendyr";
+    icon: @image-url("../assets/logo.png");
+    preferred-width: 1280px;
+    preferred-height: 840px;
+    min-width: 1060px;
+    min-height: 600px;
+    background: Theme.bg;
+    default-font-size: 12px;
+
+    // ─── service and account ─────────────────────────────────────
+    in-out property <int>    service;            // 0 HIDIVE, 1 Crunchyroll
+    in-out property <string> hd-email;
+    in-out property <string> hd-password;
+    in-out property <string> cr-cookie;
+    in property <bool>       signed-in;          // for the service on show
+    in property <bool>       connecting;
+    in property <string>     account-note;       // under the sign-in fields
+    in property <string>     auth-status;        // the pill in the top bar
+
+    // ─── search and results ──────────────────────────────────────
+    in-out property <string> search-text;
+    in property <[ResultRow]> results;
+    in property <int>        selected-result: -1;
+    in property <string>     results-note;
+
+    // ─── episodes ────────────────────────────────────────────────
+    in property <string>     series-title;
+    in property <[string]>   seasons;
+    in-out property <int>    season-idx;
+    in property <[EpisodeRow]> episodes;
+    in property <string>     queue-note;
+    in property <string>     empty-title: "Nothing queued yet";
+    in property <string>     empty-hint;
+    in property <int>        selected-count;
+
+    // ─── progress ────────────────────────────────────────────────
+    in property <bool>       busy;
+    in property <string>     status-text: "Ready";
+    in property <string>     stage-text;
+    in property <string>     progress-text;
+    in property <float>      episode-progress;
+    in property <float>      overall-progress;
+    in property <int>        episode-index;
+    in property <int>        episode-total;
+    in property <string>     app-version;
+
+    // ─── options ─────────────────────────────────────────────────
+    in-out property <int>    quality-index;
+    in-out property <int>    audio-index;
+    in-out property <int>    audio2-index;
+    in-out property <int>    sub-index;
+    in-out property <int>    sub2-index;
+    in-out property <bool>   include-dubs;
+    in-out property <string> output-dir;
+    in-out property <int>    container-index;
+    in-out property <string> name-tag;
+    in-out property <int>    encoder-index;
+    in-out property <string> video-crf;
+    in-out property <int>    preset-index;
+    in-out property <int>    depth-index;
+    in-out property <bool>   audio-reencode;
+    in-out property <string> audio-bitrate;
+    in-out property <int>    cdm-index;
+    in property <string>     wvd-path;
+    in-out property <string> ffmpeg-path;
+    in-out property <string> ffmpeg-extra;
+    in-out property <bool>   keep-raw;
+
+    in property <[string]>   quality-model;
+    in property <[string]>   audio-model;
+    in property <[string]>   audio2-model;
+    in property <[string]>   sub-model;
+    in property <[string]>   sub2-model;
+    in property <[string]>   container-model;
+    in property <[string]>   encoder-model;
+    in property <[string]>   preset-model;
+    in property <[string]>   depth-model;
+    in property <[string]>   cdm-model;
+
+    // ─── appearance ──────────────────────────────────────────────
+    in property <image>      background-image;
+    in property <bool>       has-background;
+    in property <string>     background-path;
+    in-out property <float>  background-dim: 0.55;
+    in-out property <bool>   match-theme: true;
+
+    callback service-changed(int);
+    callback connect-clicked;
+    callback signout-clicked;
+    callback search-clicked;
+    callback result-clicked(int);
+    callback season-changed(int);
+    callback episode-toggled(int, bool);
+    callback select-all(bool);
+    callback start-clicked;
+    callback cancel-clicked;
+    callback options-changed;
+    callback browse-output-clicked;
+    callback open-output-clicked;
+    callback cdm-selected(int);
+    callback pick-wvd-clicked;
+    callback pick-ffmpeg-clicked;
+    callback pick-background-clicked;
+    callback clear-background-clicked;
+    callback appearance-changed;
+
+    property <bool> crunchyroll: root.service == 1;
+
+    // The picture, then a veil of the background colour over it. Everything
+    // else is drawn on top, so text never sits on the raw image.
+    if root.has-background: Image {
+        width: 100%;
+        height: 100%;
+        source: root.background-image;
+        image-fit: cover;
+    }
+    if root.has-background: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.bg.with-alpha(root.background-dim);
+    }
+
+    VerticalLayout {
+        spacing: 0;
+
+        // ══════════════════ Top bar: brand, service, search, connection ═
+        Rectangle {
+            height: 66px;
+            background: Theme.surface.with-alpha(Theme.panel-opacity);
+
+            // a breath of the accent behind the mark, fading out along the bar
+            Rectangle {
+                width: 420px;
+                height: 100%;
+                x: 0;
+                background: @linear-gradient(90deg, Theme.accent.with-alpha(0.10) 0%, Theme.accent.with-alpha(0.0) 100%);
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 18px;
+                spacing: 20px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 24px;
+                            background: Theme.fg.with-alpha(0.07);
+                            border-width: 1px;
+                            border-color: Theme.accent.with-alpha(0.55);
+                            drop-shadow-color: Theme.accent.with-alpha(0.55);
+                            drop-shadow-blur: 16px;
+
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 42px;
+                                height: 42px;
+                                source: @image-url("../assets/logo.png");
+                                image-fit: contain;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: "Vendyr";
+                            color: Theme.fg;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.app-version;
+                            color: Theme.fg-dim;
+                            font-size: 9px;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ServiceSwitch {
+                        current <=> root.service;
+                        enabled: !root.busy;
+                        changed(i) => { root.service-changed(i); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            placeholder-text: root.crunchyroll
+                                ? "Search Crunchyroll, or paste a series, season or episode link\u{2026}"
+                                : "Search HIDIVE by series name\u{2026}";
+                            text <=> root.search-text;
+                            enabled: !root.busy;
+                            horizontal-stretch: 1;
+                            accepted => { root.search-clicked(); }
+                        }
+                        AccentButton {
+                            text: "Search";
+                            enabled: !root.busy;
+                            width: 88px;
+                            clicked => { root.search-clicked(); }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: Theme.raised;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                StatusDot { active: root.signed-in; }
+                            }
+                            Text {
+                                text: root.auth-status;
+                                color: Theme.fg-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                                max-width: 220px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ══════════════════ Body: results, queue, settings ══════════
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0;
+
+            // ─────── Results ───────
+            Rectangle {
+                width: 264px;
+                background: Theme.surface.with-alpha(Theme.panel-opacity * 0.6);
+
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border;
+                }
+
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    padding-top: 18px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        height: 30px;
+                        padding-left: 6px;
+                        spacing: 8px;
+                        Text {
+                            text: "SERIES";
+                            color: Theme.fg-dim;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 1.4px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.results.length > 0 ? "\{root.results.length}" : "";
+                            color: Theme.fg-dim;
+                            font-size: 10px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+
+                        if root.results.length == 0: Text {
+                            x: 6px;
+                            y: 2px;
+                            width: parent.width - 12px;
+                            text: root.results-note;
+                            color: Theme.fg-dim;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            vertical-alignment: top;
+                        }
+
+                        if root.results.length > 0: ListView {
+                            width: parent.width;
+                            height: parent.height;
+
+                            for row[i] in root.results: Rectangle {
+                                height: 38px;
+
+                                Rectangle {
+                                    y: 2px;
+                                    width: parent.width - 6px;
+                                    height: parent.height - 4px;
+                                    border-radius: 8px;
+                                    background: i == root.selected-result ? Theme.accent-soft
+                                              : res-touch.has-hover       ? Theme.hover
+                                              :                             transparent;
+                                    animate background { duration: 100ms; }
+
+                                    // the chosen series wears the accent down its edge
+                                    Rectangle {
+                                        x: 0;
+                                        y: 7px;
+                                        width: 3px;
+                                        height: parent.height - 14px;
+                                        border-radius: 1.5px;
+                                        background: Theme.accent-lit;
+                                        opacity: i == root.selected-result ? 1.0 : 0.0;
+                                        animate opacity { duration: 120ms; }
+                                    }
+                                }
+
+                                res-touch := TouchArea {
+                                    mouse-cursor: root.busy ? default : pointer;
+                                    clicked => { if !root.busy { root.result-clicked(i); } }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    Text {
+                                        text: row.title;
+                                        color: i == root.selected-result ? Theme.fg : Theme.fg-muted;
+                                        font-size: 12px;
+                                        font-weight: i == root.selected-result ? 600 : 400;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ─────── Queue ───────
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-left: 22px;
+                padding-right: 16px;
+                padding-top: 18px;
+                padding-bottom: 14px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 10px;
+
+                    // the title over its count, so a long name keeps the width
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: root.series-title == "" ? "Queue" : root.series-title;
+                            color: Theme.fg;
+                            font-size: 17px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        if root.queue-note != "": Text {
+                            text: root.queue-note;
+                            color: Theme.fg-dim;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                    if root.seasons.length > 1: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ComboBox {
+                            width: 170px;
+                            model: root.seasons;
+                            current-index <=> root.season-idx;
+                            enabled: !root.busy;
+                            selected => { root.season-changed(self.current-index); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        GhostButton {
+                            text: "Select all";
+                            width: 78px;
+                            height: 28px;
+                            enabled: !root.busy && root.episodes.length > 0;
+                            clicked => { root.select-all(true); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        GhostButton {
+                            text: "None";
+                            width: 56px;
+                            height: 28px;
+                            enabled: !root.busy && root.episodes.length > 0;
+                            clicked => { root.select-all(false); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 120px;
+
+                    if root.episodes.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: root.empty-title;
+                            color: Theme.fg-muted;
+                            font-size: 15px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.empty-hint;
+                            color: Theme.fg-dim;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.episodes.length > 0: ListView {
+                        width: parent.width;
+                        height: parent.height;
+
+                        for row[i] in root.episodes: Rectangle {
+                            height: 36px;
+
+                            Rectangle {
+                                y: 2px;
+                                width: parent.width - 8px;
+                                height: parent.height - 4px;
+                                border-radius: 8px;
+                                background: row.status == "run"  ? Theme.accent-soft
+                                          : rowtouch.has-hover   ? Theme.hover
+                                          :                        transparent;
+                                animate background { duration: 100ms; }
+                            }
+
+                            // click anywhere on the row to toggle
+                            rowtouch := TouchArea {
+                                mouse-cursor: root.busy ? default : pointer;
+                                clicked => {
+                                    if !root.busy {
+                                        root.episode-toggled(i, !row.selected);
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 20px;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    TickBox {
+                                        checked: row.selected;
+                                        dimmed: root.busy;
+                                    }
+                                }
+
+                                Text {
+                                    text: row.title;
+                                    color: row.status == "fail" ? Theme.red
+                                         : row.selected        ? Theme.fg
+                                         :                       Theme.fg-dim;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+
+                                if row.status == "" && row.meta != "": Text {
+                                    text: row.meta;
+                                    color: Theme.fg-dim;
+                                    font-size: 10px;
+                                    horizontal-stretch: 0;
+                                    vertical-alignment: center;
+                                }
+
+                                if row.status != "": VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 20px;
+                                        border-radius: 10px;
+                                        background: row.status == "ok"   ? Theme.green-soft
+                                                  : row.status == "have" ? Theme.hover
+                                                  : row.status == "fail" ? Theme.red-soft
+                                                  :                        Theme.accent-soft;
+
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: row.status == "ok"   ? "Done"
+                                                    : row.status == "have" ? "On disk"
+                                                    : row.status == "fail" ? "Failed"
+                                                    : row.status == "run"  ? "Downloading"
+                                                    :                        "";
+                                                color: row.status == "ok"   ? Theme.green
+                                                     : row.status == "have" ? Theme.fg-muted
+                                                     : row.status == "fail" ? Theme.red
+                                                     :                        Theme.accent-lit;
+                                                font-size: 10px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ─────── Settings ───────
+            Rectangle {
+                width: 392px;
+                background: Theme.surface.with-alpha(Theme.panel-opacity);
+
+                Rectangle {
+                    x: 0;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border;
+                }
+
+                ScrollView {
+                    x: 1px;
+                    width: parent.width - 1px;
+                    height: parent.height;
+
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 20px;
+                        padding-right: 24px;
+                        padding-top: 4px;
+                        padding-bottom: 10px;
+                        spacing: 0;
+
+                        Section {
+                            title: root.crunchyroll ? "CRUNCHYROLL ACCOUNT" : "HIDIVE ACCOUNT";
+
+                            if root.signed-in: HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    StatusDot { active: true; }
+                                }
+                                Text {
+                                    text: root.account-note;
+                                    color: Theme.fg;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                GhostButton {
+                                    text: root.crunchyroll ? "Forget" : "Sign out";
+                                    width: 76px;
+                                    enabled: !root.busy;
+                                    clicked => { root.signout-clicked(); }
+                                }
+                            }
+
+                            if !root.signed-in && !root.crunchyroll: VerticalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    placeholder-text: "Email";
+                                    text <=> root.hd-email;
+                                    enabled: !root.connecting && !root.busy;
+                                    accepted => { root.connect-clicked(); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        placeholder-text: "Password";
+                                        input-type: password;
+                                        text <=> root.hd-password;
+                                        enabled: !root.connecting && !root.busy;
+                                        horizontal-stretch: 1;
+                                        accepted => { root.connect-clicked(); }
+                                    }
+                                    AccentButton {
+                                        text: root.connecting ? "Connecting\u{2026}" : "Connect";
+                                        enabled: !root.connecting && !root.busy;
+                                        width: 96px;
+                                        clicked => { root.connect-clicked(); }
+                                    }
+                                }
+                            }
+
+                            if !root.signed-in && root.crunchyroll: Field {
+                                label: "etp_rt cookie";
+                                tip: "Crunchyroll has no password sign-in here. Log in at crunchyroll.com in your browser, open its developer tools, find the cookie named etp_rt and paste its value. It is saved, and replaced automatically whenever Crunchyroll issues a new one. Searching and browsing work without it; downloading does not.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        placeholder-text: "etp_rt cookie value";
+                                        input-type: password;
+                                        text <=> root.cr-cookie;
+                                        enabled: !root.connecting && !root.busy;
+                                        horizontal-stretch: 1;
+                                        accepted => { root.connect-clicked(); }
+                                    }
+                                    AccentButton {
+                                        text: root.connecting ? "Checking\u{2026}" : "Connect";
+                                        enabled: !root.connecting && !root.busy;
+                                        width: 96px;
+                                        clicked => { root.connect-clicked(); }
+                                    }
+                                }
+                            }
+
+                            if !root.signed-in && root.account-note != "": Text {
+                                text: root.account-note;
+                                color: Theme.fg-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Divider { }
+
+                        Section {
+                            title: "SOURCE";
+
+                            Field {
+                                label: "Resolution";
+                                tip: "Which source resolution to download: best available, 1080p, 720p and so on. When the exact one is not offered, the nearest below it is taken.";
+                                ComboBox {
+                                    model: root.quality-model;
+                                    current-index <=> root.quality-index;
+                                    enabled: !root.busy;
+                                    selected => { root.options-changed(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Field {
+                                    label: "Audio";
+                                    tip: "Primary audio language. On Crunchyroll each dub is a separate release, so this decides which one the episode is fetched from. On HIDIVE it picks among the tracks the episode carries, and falls back to what is there.";
+                                    horizontal-stretch: 1;
+                                    ComboBox {
+                                        model: root.audio-model;
+                                        current-index <=> root.audio-index;
+                                        enabled: !root.busy;
+                                        min-width: 110px;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+                                Field {
+                                    label: "Second audio";
+                                    tip: "An optional second language muxed in beside the first, so one file carries both. On Crunchyroll it is fetched from that language's own release, which takes another download per episode, and the filename gains a tag like [ja-JP+en-US].";
+                                    horizontal-stretch: 1;
+                                    ComboBox {
+                                        model: root.audio2-model;
+                                        current-index <=> root.audio2-index;
+                                        enabled: !root.busy;
+                                        min-width: 110px;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Field {
+                                    label: "Subtitles";
+                                    tip: "Subtitle language to embed. Every track the episode has in that language is taken. Crunchyroll puts dialogue and signs in one script, so a separate Signs & Songs track is cut from it as well, for watching with a dub.";
+                                    horizontal-stretch: 1;
+                                    ComboBox {
+                                        model: root.sub-model;
+                                        current-index <=> root.sub-index;
+                                        enabled: !root.busy;
+                                        min-width: 110px;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+                                Field {
+                                    label: "Second subtitles";
+                                    tip: "An optional second subtitle language, taken in full like the first. When an episode has no tracks in a language you picked, the closing summary names it instead of skipping it quietly.";
+                                    horizontal-stretch: 1;
+                                    ComboBox {
+                                        model: root.sub2-model;
+                                        current-index <=> root.sub2-index;
+                                        enabled: !root.busy;
+                                        min-width: 110px;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Toggle {
+                                    text: "All dubs";
+                                    enabled: !root.busy;
+                                    checked <=> root.include-dubs;
+                                    toggled => { root.options-changed(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "Fetch every dub the episode has as extra audio tracks, not only the languages picked above.";
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Section {
+                            title: "OUTPUT";
+
+                            Field {
+                                label: "Save to";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        placeholder-text: "downloads";
+                                        text <=> root.output-dir;
+                                        enabled: !root.busy;
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                        edited => { root.options-changed(); }
+                                    }
+                                    GhostButton {
+                                        text: "Browse";
+                                        width: 66px;
+                                        enabled: !root.busy;
+                                        clicked => { root.browse-output-clicked(); }
+                                    }
+                                    GhostButton {
+                                        text: "Open";
+                                        width: 54px;
+                                        clicked => { root.open-output-clicked(); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Field {
+                                    label: "Format";
+                                    tip: "Output container. Both remux losslessly, so this only changes the wrapper, not the picture or sound. MKV keeps styled ASS subtitles; MP4 plays on more TVs and phones but flattens subtitles to plain timed text.";
+                                    horizontal-stretch: 1;
+                                    ComboBox {
+                                        model: root.container-model;
+                                        current-index <=> root.container-index;
+                                        enabled: !root.busy;
+                                        min-width: 110px;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+                                Field {
+                                    label: "Name tag";
+                                    tip: "Added to the end of every output filename, exactly as typed \u{2014} include brackets if you want them. Leave empty for none.";
+                                    horizontal-stretch: 1;
+                                    LineEdit {
+                                        placeholder-text: "[K0NL]";
+                                        text <=> root.name-tag;
+                                        enabled: !root.busy;
+                                        min-width: 110px;
+                                        edited => { root.options-changed(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Section {
+                            title: "ENCODING";
+
+                            VerticalLayout {
+                                spacing: 0;
+
+                                Field {
+                                    label: "Video";
+                                    tip: "Copy remuxes the original video untouched in seconds, and is the default for good reason. Re-encoding decodes and compresses the whole episode again, losing quality against an already-compressed source. Only encoders this machine can actually run are listed.";
+                                    ComboBox {
+                                        model: root.encoder-model;
+                                        current-index <=> root.encoder-index;
+                                        enabled: !root.busy;
+                                        selected => { root.options-changed(); }
+                                    }
+                                }
+
+                                // Only meaningful once an encoder is picked, so
+                                // they stay out of the way while Video is on Copy.
+                                Reveal {
+                                    open: root.encoder-index > 0;
+                                    gap: 12px;
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Field {
+                                            label: "Quality";
+                                            tip: "Constant quality, where lower means better and bigger. Around 18-24 suits H.264; H.265 and AV1 reach the same look at a higher number, nearer 24-30.";
+                                            horizontal-stretch: 1;
+                                            LineEdit {
+                                                placeholder-text: "23";
+                                                text <=> root.video-crf;
+                                                enabled: !root.busy;
+                                                min-width: 60px;
+                                                edited => { root.options-changed(); }
+                                            }
+                                        }
+                                        Field {
+                                            label: "Preset";
+                                            tip: "How hard the encoder works for its bitrate. Slower spends more time to make a smaller file at the same quality; faster does the opposite.";
+                                            horizontal-stretch: 1;
+                                            ComboBox {
+                                                model: root.preset-model;
+                                                current-index <=> root.preset-index;
+                                                enabled: !root.busy;
+                                                min-width: 96px;
+                                                selected => { root.options-changed(); }
+                                            }
+                                        }
+                                        Field {
+                                            label: "Bit depth";
+                                            tip: "Encoding to 10-bit helps even though the source is 8-bit, because most visible banding comes from the encoder's own rounding rather than the source. It costs a little speed and compatibility: some older TVs and phones will not play 10-bit H.264.";
+                                            horizontal-stretch: 1;
+                                            ComboBox {
+                                                model: root.depth-model;
+                                                current-index <=> root.depth-index;
+                                                enabled: !root.busy;
+                                                min-width: 96px;
+                                                selected => { root.options-changed(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Toggle {
+                                        text: "Re-encode audio";
+                                        enabled: !root.busy;
+                                        checked <=> root.audio-reencode;
+                                        toggled => { root.options-changed(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "Off copies the original audio untouched, which is almost always what you want. On re-encodes it to AAC at this bitrate \u{2014} lossy from an already lossy source, so it loses quality and makes muxing slower.";
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                LineEdit {
+                                    placeholder-text: "192k";
+                                    text <=> root.audio-bitrate;
+                                    enabled: !root.busy && root.audio-reencode;
+                                    width: 96px;
+                                    edited => { root.options-changed(); }
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Section {
+                            title: "APPEARANCE";
+                            summary: root.has-background ? "Custom background" : "Background, colours";
+                            collapsible: true;
+                            open: false;
+
+                            Field {
+                                label: "Background image";
+                                tip: "Any PNG, JPEG or WebP picture, shown behind the whole window. The panels turn slightly see-through so it shows.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        placeholder-text: "none";
+                                        text: root.background-path;
+                                        read-only: true;
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                    }
+                                    GhostButton {
+                                        text: "Browse";
+                                        width: 66px;
+                                        clicked => { root.pick-background-clicked(); }
+                                    }
+                                    GhostButton {
+                                        text: "Clear";
+                                        width: 54px;
+                                        enabled: root.has-background;
+                                        clicked => { root.clear-background-clicked(); }
+                                    }
+                                }
+                            }
+
+                            Field {
+                                label: "Dim the image";
+                                tip: "How strongly the picture is darkened so text stays readable over it. Raise it for a bright or busy image.";
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Slider {
+                                        minimum: 0;
+                                        maximum: 0.9;
+                                        value <=> root.background-dim;
+                                        enabled: root.has-background;
+                                        horizontal-stretch: 1;
+                                        released => { root.appearance-changed(); }
+                                    }
+                                    Text {
+                                        width: 36px;
+                                        text: Math.round(root.background-dim * 100) + "%";
+                                        color: Theme.fg-muted;
+                                        font-size: 11px;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Toggle {
+                                    text: "Dynamic theme";
+                                    checked <=> root.match-theme;
+                                    toggled => { root.appearance-changed(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "Takes the strongest colour in the picture and builds the whole interface around it: the accent in full, the panels with a trace of it. A picture with no real colour keeps the built-in look.";
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Section {
+                            title: "ADVANCED";
+                            summary: "Device, ffmpeg, raw files";
+                            collapsible: true;
+                            open: false;
+
+                            Field {
+                                label: "Decryption device";
+                                tip: "Widevine device file used for DRM decryption. The chosen one is tried first and the other bundled ones after it.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ComboBox {
+                                        model: root.cdm-model;
+                                        current-index <=> root.cdm-index;
+                                        enabled: !root.busy;
+                                        horizontal-stretch: 1;
+                                        selected => { root.cdm-selected(root.cdm-index); }
+                                    }
+                                    GhostButton {
+                                        text: ".wvd";
+                                        width: 54px;
+                                        enabled: !root.busy;
+                                        clicked => { root.pick-wvd-clicked(); }
+                                    }
+                                }
+                                Text {
+                                    text: root.wvd-path;
+                                    color: Theme.fg-dim;
+                                    font-size: 10px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Field {
+                                label: "FFmpeg";
+                                tip: "Which ffmpeg runs for decrypting and muxing. Empty uses the bundled copy first, then whatever is on PATH. Point this elsewhere for a newer or hardware-accelerated build. An invalid path is ignored rather than breaking the run.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        placeholder-text: "bundled bin/ffmpeg.exe";
+                                        text <=> root.ffmpeg-path;
+                                        enabled: !root.busy;
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                        edited => { root.options-changed(); }
+                                    }
+                                    GhostButton {
+                                        text: "Browse";
+                                        width: 66px;
+                                        enabled: !root.busy;
+                                        clicked => { root.pick-ffmpeg-clicked(); }
+                                    }
+                                }
+                            }
+
+                            Field {
+                                label: "Extra ffmpeg arguments";
+                                tip: "Spliced into the mux command just before the output file. Double quotes are honoured, so a value with spaces survives. A mistake here makes the mux fail, so leave it empty unless you need it.";
+                                LineEdit {
+                                    placeholder-text: "-threads 4";
+                                    text <=> root.ffmpeg-extra;
+                                    enabled: !root.busy;
+                                    edited => { root.options-changed(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Toggle {
+                                    text: "Keep raw files";
+                                    enabled: !root.busy;
+                                    checked <=> root.keep-raw;
+                                    toggled => { root.options-changed(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoBubble {
+                                        tip: "Leave the encrypted segments and intermediate files on disk after muxing.";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ══════════════════ Dock: progress and actions ══════════════
+        Rectangle {
+            height: 70px;
+            background: Theme.surface.with-alpha(Theme.panel-opacity);
+
+            // the top edge doubles as the progress bar for the whole queue
+            Rectangle {
+                y: 0;
+                height: 3px;
+                background: Theme.border;
+
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: parent.height;
+                    width: parent.width * clamp(root.overall-progress, 0, 1);
+                    background: @linear-gradient(90deg, Theme.accent, Theme.accent-lit);
+                    drop-shadow-color: Theme.accent.with-alpha(0.7);
+                    drop-shadow-blur: 8px;
+                    animate width { duration: 300ms; easing: ease-out; }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-top: 3px;
+                spacing: 12px;
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 7px;
+
+                    Text {
+                        text: root.status-text;
+                        color: Theme.fg;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        height: 14px;
+                        spacing: 10px;
+
+                        // How far through the current episode, from the first
+                        // request to the finished file. The dock's top edge is
+                        // the whole queue.
+                        if root.busy: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 300px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.raised;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                clip: true;
+
+                                Rectangle {
+                                    x: 0;
+                                    y: 0;
+                                    height: parent.height;
+                                    width: parent.width * clamp(root.episode-progress, 0, 1);
+                                    border-radius: parent.border-radius;
+                                    background: @linear-gradient(90deg, Theme.accent, Theme.accent-lit);
+                                    animate width { duration: 200ms; easing: ease-out; }
+                                }
+                            }
+                        }
+                        if root.busy: Text {
+                            width: 38px;
+                            text: Math.round(clamp(root.episode-progress, 0, 1) * 100) + "%";
+                            color: Theme.fg;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        if root.busy: Text {
+                            text: (root.episode-total > 1
+                                    ? "Episode " + root.episode-index + " of " + root.episode-total + "  \u{00b7}  "
+                                    : "") + root.stage-text;
+                            color: Theme.fg-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.progress-text;
+                            color: Theme.fg-dim;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Cancel";
+                        enabled: root.busy;
+                        width: 82px;
+                        height: 36px;
+                        clicked => { root.cancel-clicked(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    AccentButton {
+                        text: root.busy ? "Downloading\u{2026}"
+                            : root.selected-count > 0 ? "Download " + root.selected-count
+                            : "Download";
+                        enabled: !root.busy && root.selected-count > 0;
+                        width: 148px;
+                        height: 36px;
+                        clicked => { root.start-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+}
