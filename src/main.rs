@@ -606,6 +606,8 @@ pub(crate) async fn download_episode(
         .ok_or("no playerUrlCallback — cannot access this episode")?;
     let playback = hidive_api::get_playback(&http, &token, callback).await?;
     let dash = playback.dash.first().ok_or("playback returned no DASH manifests")?;
+    // where the intro and credits are, for the chapters written at the end
+    let markers = chapters::hidive_markers(&playback.skip_markers, &playback.extended_skip_markers);
 
     // 3. MPD -> tracks.
     let mpd_xml = http
@@ -811,6 +813,23 @@ pub(crate) async fn download_episode(
         .collect();
     let lang_refs: Vec<&str> = audio_langs.iter().map(|l| l.as_str()).collect();
     let audio_refs: Vec<&Path> = audio_plains.iter().map(|p| p.as_path()).collect();
+    // Skip markers: where the intro, credits, recap and preview are, written
+    // into the file as chapters so a player can offer to skip them as the
+    // service's own does.
+    let chapter_list = chapters::build_chapters(&markers, streams.duration_seconds);
+    let chapters_file = if chapter_list.is_empty() {
+        None
+    } else {
+        let path = work.join("chapters.ffmeta");
+        std::fs::write(&path, chapters::to_ffmetadata(&chapter_list)).ok().map(|_| path)
+    };
+    let line = match &chapters_file {
+        Some(_) => format!("skip markers: {}", chapters::describe(&chapter_list)),
+        None => "skip markers: none published for this episode".to_string(),
+    };
+    println!("{line}");
+    progress::emit(progress::GuiEvent::Status(line));
+
     let opts = mux::MuxOptions {
         container: ext,
         audio_bitrate: cfg.audio_reencode.then_some(cfg.audio_quality.as_str()),
@@ -820,7 +839,7 @@ pub(crate) async fn download_episode(
         video_bit_depth: &cfg.video_bit_depth,
         extra_args: &cfg.ffmpeg_extra,
         duration_secs: streams.duration_seconds,
-        chapters: None,
+        chapters: chapters_file.as_deref(),
         fonts: &[],
     };
     mux::mux_tracks(

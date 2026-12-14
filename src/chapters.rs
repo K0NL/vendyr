@@ -1,5 +1,6 @@
-//! Crunchyroll's skip markers (intro, credits, recap, preview), carried into
-//! the finished file as chapters.
+//! The services' skip markers (intro, credits, recap, preview), carried into
+//! the finished file as chapters. Crunchyroll publishes them in a document of
+//! their own; HIDIVE sends them with the playback answer.
 //!
 //! The service's own player knows where an episode's intro and credits are
 //! and offers to skip them. A downloaded file loses that unless it is written
@@ -50,6 +51,45 @@ pub fn parse_markers(json: &str) -> Vec<Marker> {
         .collect();
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
     out
+}
+
+/// The markers in HIDIVE's playback answer, earliest first.
+///
+/// `skip` is its `skipMarkers` list, whose entries say what they are in
+/// `skipMarkerType` ("SKIP_INTRO", "SKIP_CREDITS"). `extended` is the
+/// `extendedSkipMarkers` list beside it, which carries the same stretches
+/// under the words on the player's button ("Skip Intro"); it is read only
+/// when the first list gives nothing. Times are in milliseconds. Either may
+/// be missing or null, and an entry without both times is passed over.
+pub fn hidive_markers(skip: &serde_json::Value, extended: &serde_json::Value) -> Vec<Marker> {
+    fn read(list: &serde_json::Value, name: impl Fn(&serde_json::Value) -> Option<String>) -> Vec<Marker> {
+        let Some(items) = list.as_array() else { return Vec::new() };
+        let mut out: Vec<Marker> = items
+            .iter()
+            .filter_map(|v| {
+                let start = v.get("startTimeMs")?.as_f64()?;
+                let end = v.get("stopTimeMs")?.as_f64()?;
+                if end <= start || start < 0.0 {
+                    return None;
+                }
+                Some(Marker { kind: name(v).unwrap_or_else(|| "marker".to_string()), start: start / 1000.0, end: end / 1000.0 })
+            })
+            .collect();
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out
+    }
+    // "SKIP_INTRO" and "Skip Intro" both come down to "intro"
+    fn plain(text: &str) -> Option<String> {
+        let words = text.trim().to_lowercase().replace('_', " ");
+        let words = words.strip_prefix("skip ").unwrap_or(&words).trim().to_string();
+        (!words.is_empty()).then_some(words)
+    }
+    let text = |v: &serde_json::Value, field: &str| v.get(field).and_then(|t| t.as_str()).and_then(plain);
+    let typed = read(skip, |v| text(v, "skipMarkerType").or_else(|| text(v, "title")));
+    if !typed.is_empty() {
+        return typed;
+    }
+    read(extended, |v| text(v, "title"))
 }
 
 /// The chapter name for a kind of marker. These are the words skip tools look
@@ -163,6 +203,90 @@ pub fn describe(chapters: &[Chapter]) -> String {
         .map(|c| format!("{} {}-{}", c.title, clock(c.start_ms), clock(c.end_ms)))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod hidive_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The lists as HIDIVE sent them for a real episode on 2026-12-13.
+    fn sample() -> (serde_json::Value, serde_json::Value) {
+        (
+            json!([
+                {"mode": "STANDARD", "titleLocalisations": [], "startTimeMs": 110569, "stopTimeMs": 200534, "title": null, "skipMarkerType": "SKIP_INTRO"},
+                {"mode": "STANDARD", "titleLocalisations": [], "startTimeMs": 1340464, "stopTimeMs": 1430512, "title": null, "skipMarkerType": "SKIP_CREDITS"}
+            ]),
+            json!([
+                {"titleLocalisations": [], "startTimeMs": 110569, "stopTimeMs": 200534, "title": "Skip Intro"},
+                {"titleLocalisations": [], "startTimeMs": 1340464, "stopTimeMs": 1430512, "title": "Skip Credits"}
+            ]),
+        )
+    }
+
+    #[test]
+    fn the_intro_and_credits_of_a_real_episode_become_named_chapters() {
+        let (skip, extended) = sample();
+        let markers = hidive_markers(&skip, &extended);
+        assert_eq!(
+            markers,
+            vec![
+                Marker { kind: "intro".into(), start: 110.569, end: 200.534 },
+                Marker { kind: "credits".into(), start: 1340.464, end: 1430.512 },
+            ]
+        );
+        let titles: Vec<(String, u64, u64)> = build_chapters(&markers, 1442.0).into_iter().map(|c| (c.title, c.start_ms, c.end_ms)).collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("Episode".to_string(), 0, 110569),
+                ("Intro".to_string(), 110569, 200534),
+                ("Episode".to_string(), 200534, 1340464),
+                ("Credits".to_string(), 1340464, 1430512),
+                ("Episode".to_string(), 1430512, 1442000),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_button_wording_stands_in_when_the_typed_list_is_empty() {
+        let (_, extended) = sample();
+        for empty in [json!(null), json!([]), json!("nonsense")] {
+            let kinds: Vec<String> = hidive_markers(&empty, &extended).into_iter().map(|m| m.kind).collect();
+            assert_eq!(kinds, ["intro", "credits"]);
+        }
+    }
+
+    #[test]
+    fn an_episode_without_markers_gives_none() {
+        assert!(hidive_markers(&json!(null), &json!(null)).is_empty());
+        assert!(hidive_markers(&json!([]), &json!([])).is_empty());
+        assert!(build_chapters(&hidive_markers(&json!(null), &json!(null)), 1442.0).is_empty(), "and so no chapters at all");
+    }
+
+    #[test]
+    fn markers_come_out_in_order_and_broken_ones_are_passed_over() {
+        let skip = json!([
+            {"startTimeMs": 1340464, "stopTimeMs": 1430512, "skipMarkerType": "SKIP_CREDITS"},
+            {"startTimeMs": 5000, "skipMarkerType": "SKIP_RECAP"},
+            {"startTimeMs": 9000, "stopTimeMs": 9000, "skipMarkerType": "SKIP_INTRO"},
+            {"startTimeMs": 0, "stopTimeMs": 30000, "skipMarkerType": "SKIP_RECAP"},
+            {"startTimeMs": 1430512, "stopTimeMs": 1442000, "skipMarkerType": "SKIP_NEXT_EPISODE_PREVIEW"},
+            {"startTimeMs": 40000, "stopTimeMs": 50000}
+        ]);
+        let got: Vec<(String, f64)> = hidive_markers(&skip, &json!(null)).into_iter().map(|m| (m.kind, m.start)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("recap".to_string(), 0.0),
+                ("marker".to_string(), 40.0),
+                ("credits".to_string(), 1340.464),
+                ("next episode preview".to_string(), 1430.512),
+            ]
+        );
+        assert_eq!(title_for("recap"), "Recap");
+        assert_eq!(title_for("next episode preview"), "Next episode preview", "a kind not seen before keeps its own name");
+    }
 }
 
 #[cfg(test)]

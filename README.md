@@ -68,6 +68,11 @@ episode metadata.
   can be sorted into a folder per series, or series then season.
 - **Two audio languages and two subtitle languages**, or **All dubs** to take
   every audio track an episode has.
+- **Skip markers written as chapters.** Where the service marks an episode's
+  intro and credits (and a recap or preview, when it does), they are written
+  into the file as named chapters, so a player can list them and skip them
+  the way the service's own player does. An episode with no markers gets no
+  chapters.
 - **MKV or MP4**, a **name tag** on the end of every filename, and optional
   re-encoding of video (only encoders this machine can actually run are
   listed) or audio.
@@ -102,7 +107,6 @@ Sylarys unchanged:
   with a dub.
 - **Subtitle fonts embedded** in the MKV, taken from this computer's own font
   folders.
-- **Skip markers written as chapters** (Intro, Credits, Recap, Preview).
 - **Pacing.** The queue rests before the service's request allowance runs
   out, waits out a refusal instead of writing the episode off, and gives each
   plain failure one more try at the end.

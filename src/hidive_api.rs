@@ -137,6 +137,15 @@ pub struct EpisodeDetail {
 pub struct Playback {
     #[serde(default)]
     pub dash: Vec<Dash>,
+    /// Where the intro, credits and the like are, as the service's own
+    /// player uses them to offer a skip. Kept as it came: the list may be
+    /// null, and one odd entry must not cost the whole answer (see
+    /// `chapters::hidive_markers`).
+    #[serde(rename = "skipMarkers", default)]
+    pub skip_markers: serde_json::Value,
+    /// The same stretches under the words on the player's button.
+    #[serde(rename = "extendedSkipMarkers", default)]
+    pub extended_skip_markers: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,6 +238,15 @@ async fn get_json<T: for<'de> Deserialize<'de>>(
         .map_err(|e| format!("GET {url} failed: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
+    // Debug: with VENDYR_DEBUG_JSON set to a folder, every answer from the
+    // API is saved there as it came, to see what a field looks like without
+    // rebuilding. A playback answer holds short-lived keys: treat the folder
+    // as private.
+    if let Some(dir) = std::env::var_os("VENDYR_DEBUG_JSON") {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::write(std::path::Path::new(&dir).join(format!("answer-{n:02}.json")), &text);
+    }
     if !status.is_success() {
         return Err(format!("GET {url}: HTTP {}: {}", status.as_u16(), crate::hidive_auth::truncate(&text)));
     }
