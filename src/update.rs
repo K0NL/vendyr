@@ -13,15 +13,16 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// Where the latest release is described. The project's GitLab home is
-/// public, so this needs no token; the GitHub copy is private and would.
-const LATEST_URL: &str = "https://gitlab.com/api/v4/projects/K0NL1%2Fvendyr/releases/permalink/latest";
+/// Where the latest release is described. The project's GitHub home is
+/// public, so this needs no token. Without one GitHub answers 60 questions
+/// an hour from one network address, which a check at start stays far under.
+const LATEST_URL: &str = "https://api.github.com/repos/K0NL/vendyr/releases/latest";
 
 /// The only place a release link is allowed to lead.
-const PROJECT_PAGES: &str = "https://gitlab.com/K0NL1/vendyr/";
+const PROJECT_PAGES: &str = "https://github.com/K0NL/vendyr/";
 
 /// Where to send someone when the answer names no usable page of its own.
-pub const RELEASES_PAGE: &str = "https://gitlab.com/K0NL1/vendyr/-/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/K0NL/vendyr/releases";
 
 /// How the Windows archive of a release ends its name.
 const ARCHIVE_SUFFIX: &str = "-win64.zip";
@@ -86,18 +87,13 @@ pub fn parse_release(json: &str) -> Option<Release> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let tag = v.get("tag_name")?.as_str()?.trim();
     parse_version(tag)?;
-    let page = v
-        .get("_links")
-        .and_then(|l| l.get("self"))
-        .and_then(|s| s.as_str())
-        .filter(|url| trusted(url))
-        .unwrap_or(RELEASES_PAGE);
+    let page = v.get("html_url").and_then(|s| s.as_str()).filter(|url| trusted(url)).unwrap_or(RELEASES_PAGE);
 
-    let links = v.get("assets").and_then(|a| a.get("links")).and_then(|l| l.as_array());
+    let files = v.get("assets").and_then(|a| a.as_array());
     let asset = |suffix: &str| -> Option<String> {
-        links?.iter().find_map(|link| {
-            let name = link.get("name")?.as_str()?;
-            let url = link.get("direct_asset_url")?.as_str()?;
+        files?.iter().find_map(|file| {
+            let name = file.get("name")?.as_str()?;
+            let url = file.get("browser_download_url")?.as_str()?;
             (name.ends_with(suffix) && trusted(url)).then(|| url.to_string())
         })
     };
@@ -121,14 +117,26 @@ fn client(timeout_secs: u64) -> Result<reqwest::Client, String> {
 pub async fn latest() -> Result<Release, String> {
     let resp = client(15)?
         .get(LATEST_URL)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()
         .await
-        .map_err(|_| "could not reach gitlab.com".to_string())?;
+        .map_err(|_| "could not reach github.com".to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("gitlab.com answered {}", resp.status().as_u16()));
+        return Err(refusal(resp.status().as_u16(), resp.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok())));
     }
     let body = resp.text().await.map_err(|_| "the answer was cut short".to_string())?;
     parse_release(&body).ok_or_else(|| "the answer was not a release".to_string())
+}
+
+/// Why the question went unanswered. GitHub turns away a network address
+/// that has asked too often in the hour; that is worth saying as what it is,
+/// since it passes by itself.
+fn refusal(status: u16, remaining: Option<&str>) -> String {
+    if status == 429 || (status == 403 && remaining.map(str::trim) == Some("0")) {
+        "github.com has had too many requests from this network for now; try again in an hour".to_string()
+    } else {
+        format!("github.com answered {status}")
+    }
 }
 
 /// Ask for the latest release. `Ok(Some)` when it is newer than `current`,
@@ -483,20 +491,26 @@ mod zip {
 mod tests {
     use super::*;
 
-    // The fields of a real answer that matter, with the rest left out.
+    // The fields of a real answer that matter (GitHub's, for v0.8.3 on
+    // 2026-12-18), with the rest left out.
     const ANSWER: &str = r#"{
-        "name": "v0.6.0 - HIDIVE and Crunchyroll in one window",
-        "tag_name": "v0.6.0",
-        "upcoming_release": false,
-        "assets": {"links": [
-            {"name": "vendyr-v0.6.0-win64.zip.sha256",
-             "url": "https://gitlab.com/-/project/90243521/uploads/f140/vendyr-v0.6.0-win64.zip.sha256",
-             "direct_asset_url": "https://gitlab.com/K0NL1/vendyr/-/releases/v0.6.0/downloads/vendyr-v0.6.0-win64.zip.sha256"},
-            {"name": "vendyr-v0.6.0-win64.zip",
-             "url": "https://gitlab.com/-/project/90243521/uploads/904e/vendyr-v0.6.0-win64.zip",
-             "direct_asset_url": "https://gitlab.com/K0NL1/vendyr/-/releases/v0.6.0/downloads/vendyr-v0.6.0-win64.zip"}
-        ]},
-        "_links": {"self": "https://gitlab.com/K0NL1/vendyr/-/releases/v0.6.0"}
+        "url": "https://api.github.com/repos/K0NL/vendyr/releases/1",
+        "html_url": "https://github.com/K0NL/vendyr/releases/tag/v0.8.3",
+        "tag_name": "v0.8.3",
+        "name": "v0.8.3 - Plugins that find films and shows",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {"name": "vendyr-v0.8.3-win64.zip",
+             "url": "https://api.github.com/repos/K0NL/vendyr/releases/assets/1",
+             "size": 55444344,
+             "digest": "sha256:681f0e35228779350fda1466eb49e5494f1fb9e8b68ae5a8d9c25a927f01c290",
+             "browser_download_url": "https://github.com/K0NL/vendyr/releases/download/v0.8.3/vendyr-v0.8.3-win64.zip"},
+            {"name": "vendyr-v0.8.3-win64.zip.sha256",
+             "url": "https://api.github.com/repos/K0NL/vendyr/releases/assets/2",
+             "size": 91,
+             "browser_download_url": "https://github.com/K0NL/vendyr/releases/download/v0.8.3/vendyr-v0.8.3-win64.zip.sha256"}
+        ]
     }"#;
 
     #[test]
@@ -536,14 +550,11 @@ mod tests {
         assert_eq!(
             parse_release(ANSWER),
             Some(Release {
-                tag: "v0.6.0".to_string(),
-                page: "https://gitlab.com/K0NL1/vendyr/-/releases/v0.6.0".to_string(),
-                archive: Some(
-                    "https://gitlab.com/K0NL1/vendyr/-/releases/v0.6.0/downloads/vendyr-v0.6.0-win64.zip".to_string()
-                ),
+                tag: "v0.8.3".to_string(),
+                page: "https://github.com/K0NL/vendyr/releases/tag/v0.8.3".to_string(),
+                archive: Some("https://github.com/K0NL/vendyr/releases/download/v0.8.3/vendyr-v0.8.3-win64.zip".to_string()),
                 checksum: Some(
-                    "https://gitlab.com/K0NL1/vendyr/-/releases/v0.6.0/downloads/vendyr-v0.6.0-win64.zip.sha256"
-                        .to_string()
+                    "https://github.com/K0NL/vendyr/releases/download/v0.8.3/vendyr-v0.8.3-win64.zip.sha256".to_string()
                 ),
             })
         );
@@ -552,13 +563,15 @@ mod tests {
     #[test]
     fn a_link_that_leaves_the_project_is_replaced_with_the_releases_page() {
         for link in [
-            "https://example.com/vendyr/-/releases/v9.9.9",
-            "https://gitlab.com/someone-else/vendyr/-/releases/v9.9.9",
-            "http://gitlab.com/K0NL1/vendyr/-/releases/v9.9.9",
+            "https://example.com/K0NL/vendyr/releases/tag/v9.9.9",
+            "https://github.com/someone-else/vendyr/releases/tag/v9.9.9",
+            "https://github.com/K0NL/vendyr-other/releases/tag/v9.9.9",
+            "http://github.com/K0NL/vendyr/releases/tag/v9.9.9",
+            "https://gitlab.com/K0NL1/vendyr/-/releases/v9.9.9",
             "file:///C:/Windows/System32/calc.exe",
-            "https://gitlab.com/K0NL1/vendyr/ --flag",
+            "https://github.com/K0NL/vendyr/ --flag",
         ] {
-            let json = format!(r#"{{"tag_name":"v9.9.9","_links":{{"self":"{link}"}}}}"#);
+            let json = format!(r#"{{"tag_name":"v9.9.9","html_url":"{link}"}}"#);
             assert_eq!(parse_release(&json).unwrap().page, RELEASES_PAGE, "{link}");
         }
         // and with no link at all
@@ -569,11 +582,12 @@ mod tests {
     fn a_download_that_leaves_the_project_is_never_offered() {
         for link in [
             "https://example.com/vendyr-v9.9.9-win64.zip",
-            "https://gitlab.com/someone-else/vendyr/-/releases/v9.9.9/downloads/vendyr-v9.9.9-win64.zip",
-            "http://gitlab.com/K0NL1/vendyr/-/releases/v9.9.9/downloads/vendyr-v9.9.9-win64.zip",
+            "https://github.com/someone-else/vendyr/releases/download/v9.9.9/vendyr-v9.9.9-win64.zip",
+            "http://github.com/K0NL/vendyr/releases/download/v9.9.9/vendyr-v9.9.9-win64.zip",
+            "https://gitlab.com/K0NL1/vendyr/-/releases/v9.9.9/downloads/vendyr-v9.9.9-win64.zip",
         ] {
             let json = format!(
-                r#"{{"tag_name":"v9.9.9","assets":{{"links":[{{"name":"vendyr-v9.9.9-win64.zip","direct_asset_url":"{link}"}}]}}}}"#
+                r#"{{"tag_name":"v9.9.9","assets":[{{"name":"vendyr-v9.9.9-win64.zip","browser_download_url":"{link}"}}]}}"#
             );
             assert_eq!(parse_release(&json).unwrap().archive, None, "{link}");
         }
@@ -586,9 +600,21 @@ mod tests {
     fn an_answer_that_is_not_a_release_gives_nothing() {
         assert_eq!(parse_release(""), None);
         assert_eq!(parse_release("<html>Sign in</html>"), None);
-        assert_eq!(parse_release(r#"{"message":"404 Not Found"}"#), None);
+        assert_eq!(parse_release(r#"{"message":"Not Found","status":"404"}"#), None);
+        // the other site's shape is not read as a release with downloads by accident
+        let gitlab = parse_release(r#"{"tag_name":"v9.9.9","assets":{"links":[{"name":"vendyr-v9.9.9-win64.zip","direct_asset_url":"https://github.com/K0NL/vendyr/x.zip"}]}}"#).unwrap();
+        assert_eq!(gitlab.archive, None);
         assert_eq!(parse_release(r#"{"tag_name":"nightly"}"#), None);
         assert_eq!(parse_release(r#"{"tag_name":42}"#), None);
+    }
+
+    #[test]
+    fn being_turned_away_for_asking_too_often_is_said_as_that() {
+        assert!(refusal(403, Some("0")).contains("too many requests"));
+        assert!(refusal(429, None).contains("too many requests"));
+        assert_eq!(refusal(403, Some("41")), "github.com answered 403");
+        assert_eq!(refusal(404, None), "github.com answered 404");
+        assert_eq!(refusal(500, Some("0")), "github.com answered 500");
     }
 
     #[test]

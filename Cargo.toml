@@ -1,6 +1,6 @@
 [package]
 name = "vendyr"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2021"
 description = "HIDIVE and Crunchyroll episode downloader (DASH + Widevine + FFmpeg, output MKV) with a torrent client (rqbit)"
 

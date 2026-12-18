@@ -7412,7 +7412,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vendyr"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "aes",
  "base64 0.22.1",

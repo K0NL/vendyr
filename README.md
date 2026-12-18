@@ -88,7 +88,7 @@ episode metadata.
   in front, and the window opens where and how you left it.
 - **A run log**, `vendyr.log`, beside the program.
 - **An update check, and one-click updating.** When the window opens it asks
-  this project's GitLab page for the latest release: one request carrying
+  this project's GitHub page for the latest release: one request carrying
   the app's name and version and nothing else. If a newer one exists, a
   notice appears beside the name at the top. **Updates**, at the bottom of
   the settings, then offers **Update now**, which fetches that release from

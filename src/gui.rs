@@ -2427,8 +2427,8 @@ mod tests {
         assert_eq!(update_status(&newer), format!("v99.0.0 is available. You have v{now}."));
         assert_eq!(update_status(&Ok(None)), format!("You have the latest version, v{now}."));
         assert_eq!(
-            update_status(&Err("could not reach gitlab.com".into())),
-            "Could not check for updates: could not reach gitlab.com."
+            update_status(&Err("could not reach github.com".into())),
+            "Could not check for updates: could not reach github.com."
         );
     }
 
