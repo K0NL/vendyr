@@ -672,6 +672,7 @@ export component AppWindow inherits Window {
     in property <bool>       t-search-warn;
     in property <bool>       t-searching;
     in property <bool>       t-has-plugins;
+    in property <bool>       t-by-imdb;          // the chosen plugin finds films and shows by title or IMDb id
     in property <[string]>   t-plugins;
     in-out property <int>    t-plugin-index;
     in property <[string]>   t-cats;
@@ -861,7 +862,9 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         LineEdit {
-                            placeholder-text: root.torrents
+                            placeholder-text: root.torrents && root.t-by-imdb
+                                ? "A film, an episode (Show S01E01) or an IMDb id, or paste a magnet link\u{2026}"
+                                : root.torrents
                                 ? "Search torrents, or paste a magnet link, a .torrent link or an info hash\u{2026}"
                                 : root.crunchyroll
                                 ? "Search Crunchyroll, or paste a series, season or episode link\u{2026}"
@@ -1644,6 +1647,7 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Text {
                             text: root.t-searching    ? "Searching\u{2026}"
+                                : root.t-by-imdb      ? "Search for a film or an episode"
                                 : root.t-has-plugins  ? "Search for a torrent, or paste one"
                                 :                       "Paste a torrent, or add a search plugin";
                             color: Theme.fg-muted;
@@ -1653,6 +1657,7 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             text: root.t-searching    ? ""
+                                : root.t-by-imdb      ? "This plugin finds films and shows by title. Type a film\u{2019}s name (Dune), an episode by name and number (Breaking Bad S01E01, Frieren 05), or an IMDb id (tt0903747 S01E01). A magnet link or a .torrent in the box still opens that torrent."
                                 : root.t-has-plugins  ? "Type words in the box above to search with the chosen plugin. A magnet link, a link to a .torrent, an info hash or a .torrent file on this PC opens that torrent."
                                 :                       "A magnet link, a link to a .torrent, an info hash or a .torrent file on this PC works straight away: paste it in the box above. To search by name, put a search plugin (a .toml site description or a .lua script) in the plugins folder. Vendyr comes with none.";
                             color: Theme.fg-dim;

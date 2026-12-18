@@ -52,6 +52,10 @@ pub struct Plugin {
     /// The keys of M.supported_categories ("anime", "all", ...), sorted;
     /// empty when the plugin doesn't say.
     pub categories: Vec<String>,
+    /// A site description that finds a film or an episode by its IMDb id
+    /// (`url` with {imdb}, or an `episode_url`): searched best with
+    /// "tt0903747 S01E01" rather than a name.
+    pub by_imdb: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,7 +175,7 @@ fn describe(path: &Path) -> Result<Plugin> {
         }
     }
     categories.sort();
-    Ok(Plugin { path: path.to_path_buf(), name, categories })
+    Ok(Plugin { path: path.to_path_buf(), name, categories, by_imdb: false })
 }
 
 /// Searches with a plugin. `query` is plain text (VRV encodes it).
@@ -193,6 +197,8 @@ pub(crate) struct Raw {
     pub leech: String,
     pub date: String,
     pub page: String,
+    /// Trackers for a magnet made from the info hash.
+    pub trackers: Vec<String>,
 }
 
 /// A result VRV can use: it has a name and a link (a magnet, a .torrent
@@ -214,7 +220,12 @@ pub(crate) fn hit(r: Raw) -> Option<Hit> {
         if !(hex || base32) {
             return None;
         }
-        format!("magnet:?xt=urn:btih:{h}&dn={}", encode(&name))
+        let mut m = format!("magnet:?xt=urn:btih:{h}&dn={}", encode(&name));
+        for t in r.trackers.iter().take(40) {
+            m.push_str("&tr=");
+            m.push_str(&encode(t));
+        }
+        m
     };
     let number = |s: &str| -> i64 {
         let s = s.trim();
@@ -270,6 +281,7 @@ fn search_within(plugin: &Plugin, query: &str, category: &str, fetch: Fetch, tim
             leech: text("leech"),
             date: text("pub_date"),
             page: text("desc_link"),
+            trackers: Vec::new(),
         };
         hits.extend(hit(raw));
     }
@@ -341,7 +353,7 @@ mod tests {
         let p = write(&dir, "demo.lua", DEMO);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(list, vec![Plugin { path: p, name: "Demo".into(), categories: vec!["all".into(), "anime".into()] }]);
+        assert_eq!(list, vec![Plugin { path: p, name: "Demo".into(), categories: vec!["all".into(), "anime".into()], by_imdb: false }]);
         let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let seen = asked.clone();
         let fetch: Fetch = Arc::new(move |url: &str| {
@@ -510,7 +522,7 @@ mod tests {
         let p = write(&dir, "demo.toml", JSON_SITE);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(list, vec![Plugin { path: p, name: "Demo API".into(), categories: vec![] }]);
+        assert_eq!(list, vec![Plugin { path: p, name: "Demo API".into(), categories: vec![], by_imdb: false }]);
         // Numbers as text, a date in milliseconds, a null link with an info
         // hash, an empty title with another to use, a long description with
         // escapes in it, and a result with nothing to get it by.
@@ -595,7 +607,7 @@ mod tests {
         let p = write(&dir, "pages.toml", PAGE_SITE);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(list, vec![Plugin { path: p, name: "pages".into(), categories: vec!["all".into(), "anime".into()] }]);
+        assert_eq!(list, vec![Plugin { path: p, name: "pages".into(), categories: vec!["all".into(), "anime".into()], by_imdb: false }]);
         let magnet = r#"<a href="/download/1001.torrent"><i class="fa"></i></a> <a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Show&amp;tr=http%3A%2F%2Ftracker.example%3A7777%2Fannounce"><i class="fa"></i></a>"#;
         let torrent = r#"<a href="/download/1002.torrent"><i class="fa"></i></a>"#;
         let table = |rows: String| format!(r#"<html><body><table class="table torrent-list"><thead><tr><th>Category</th><th>Name</th></tr></thead><tbody>{rows}</tbody></table></body></html>"#);
@@ -636,6 +648,9 @@ mod tests {
             ("nolink.toml", "url = 'https://x.example/?q={query}'\nresults = 'data'\n[result]\nname = 'title'\n".to_string(), "[result] needs `link` or `infohash`"),
             ("css.toml", "url = 'https://x.example/?q={query}'\nrows = 'tr'\n[result]\nname = 'td['\nlink = 'a @href'\n".to_string(), "“td[” isn’t a CSS selector"),
             ("python.toml", "#VERSION: 1.0\nimport json\n".to_string(), "python.toml isn’t a site description VRV can use: line 2:"),
+            ("epnoid.toml", format!("url = 'https://x.example/m/{{imdb}}'\nepisode_url = 'https://x.example/s/{{season}}'\nresults = 'data'\n{RESULT}"), "`episode_url` needs {imdb}"),
+            ("pattern.toml", "url = 'https://x.example/?q={query}'\nresults = 'data'\n[result]\nname = { from = 'title', find = '(' }\nlink = 'magnet'\n".to_string(), "isn’t a pattern VRV can use"),
+            ("lookup.toml", format!("url = 'https://x.example/?q={{query}}'\nresults = 'data'\n[lookup]\nurl = 'https://c.example/?q={{query}}'\nresults = 'metas'\nid = 'id'\n{RESULT}"), "[lookup] is for a site whose `url` has {imdb}"),
         ];
         for (name, text, why) in cases {
             write(&dir, name, &text);
@@ -643,6 +658,89 @@ mod tests {
             assert!(list.is_empty() && errors.len() == 1 && errors[0].contains(why), "{name}: {errors:?}");
             std::fs::remove_file(dir.join(name)).unwrap();
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A site that finds torrents by IMDb id, with a catalog for titles.
+    const ID_SITE: &str = r#"
+        name = "Demo ids"
+        url = "https://demo.example/stream/movie/{imdb}.json"
+        episode_url = "https://demo.example/stream/series/{imdb}:{season}:{episode}.json"
+        results = "streams"
+        trackers = "sources"
+
+        [lookup]
+        url = "https://catalog.example/{kind}/search={query}.json"
+        results = "metas"
+        id = ["imdb_id", "id"]
+        name = "name"
+
+        [result]
+        name = [{ from = "title", find = '^([^\n]+)' }, "behaviorHints.filename"]
+        infohash = "infoHash"
+        size = ["behaviorHints.videoSize", { from = "title", find = '💾 ([\d.,]+ ?[KMGT]?i?B)' }]
+        seeds = { from = "title", find = '👤 (\d+)' }
+    "#;
+
+    #[test]
+    fn a_description_finds_by_imdb_id() {
+        let dir = tmp("id-site");
+        write(&dir, "ids.toml", ID_SITE);
+        let (list, errors) = plugins(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(list[0].by_imdb, "a site with {{imdb}} in its address finds by IMDb id");
+        let streams = r#"{"streams":[
+{"name":"Demo\n4k","title":"Show S01 2160p WEB-DL\nShow  S01E05  Name.mkv\n👤 85 💾 9.53 GB ⚙ Site","infoHash":"a584351126afcf50d32be068f3c9a62550d41ecc","fileIdx":4,
+ "behaviorHints":{"bingeGroup":"x","filename":"Show  S01E05  Name.mkv"},
+ "sources":["tracker:udp://tracker.example:1337/announce","dht:a584351126afcf50d32be068f3c9a62550d41ecc","tracker:http://t.example/ann?magnet"]},
+{"name":"Demo","description":"📄 Show.S01E05.1080p.mkv\n💾 1.2 GB","infoHash":"0123456789abcdef0123456789abcdef01234567","title":"",
+ "behaviorHints":{"filename":"Show.S01E05.1080p.mkv","videoSize":1288490188}},
+{"name":"Debrid only","title":"No hash\n👤 3","url":"https://cdn.example/x.mkv"}
+]}"#;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        let fetch: Fetch = Arc::new(move |url: &str| {
+            seen.lock().unwrap().push(url.to_string());
+            Ok(match url {
+                u if u.starts_with("https://catalog.example/series/search=Sousou%20no%20Frieren") => r#"{"metas":[{"id":"tt22248376","imdb_id":"tt22248376","type":"series","name":"Frieren: Beyond Journey's End"}]}"#.into(),
+                u if u.starts_with("https://catalog.example/movie/search=Toy%20Story%203") => r#"{"metas":[{"id":"tt0435761","imdb_id":"tt0435761","type":"movie","name":"Toy Story 3"}]}"#.into(),
+                u if u.starts_with("https://catalog.example/movie/search=Dune") => r#"{"metas":[{"imdb_id":"tt1160419","name":"Dune"}]}"#.into(),
+                u if u.starts_with("https://catalog.example/") => r#"{"metas":[]}"#.into(),
+                _ => streams.to_string(),
+            })
+        });
+        let take = || std::mem::take(&mut *asked.lock().unwrap());
+
+        // An episode by title: the catalog's show, then its episode.
+        let hits = search(&list[0], "Sousou no Frieren 05", "all", fetch.clone()).unwrap();
+        assert_eq!(take(), [
+            "https://catalog.example/movie/search=Sousou%20no%20Frieren%2005.json",
+            "https://catalog.example/series/search=Sousou%20no%20Frieren.json",
+            "https://demo.example/stream/series/tt22248376:1:5.json",
+        ]);
+        assert_eq!(hits.len(), 2, "the stream without an info hash is left out: {hits:#?}");
+        let h = &hits[0];
+        assert_eq!((h.name.as_str(), h.seeds, h.size.as_str()), ("Show S01 2160p WEB-DL", 85, "9.53 GB"));
+        assert_eq!(
+            h.link,
+            "magnet:?xt=urn:btih:a584351126afcf50d32be068f3c9a62550d41ecc&dn=Show%20S01%202160p%20WEB-DL&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce&tr=http%3A%2F%2Ft.example%2Fann%3Fmagnet"
+        );
+        let h = &hits[1];
+        assert_eq!((h.name.as_str(), h.seeds, h.bytes), ("Show.S01E05.1080p.mkv", -1, 1_288_490_188), "an empty title: the file's name");
+
+        // A film called exactly that, a title alone, ids in the search.
+        search(&list[0], "Toy Story 3", "all", fetch.clone()).unwrap();
+        assert_eq!(take().last().unwrap(), "https://demo.example/stream/movie/tt0435761.json");
+        search(&list[0], "Dune", "all", fetch.clone()).unwrap();
+        assert_eq!(take(), ["https://catalog.example/movie/search=Dune.json", "https://demo.example/stream/movie/tt1160419.json"]);
+        search(&list[0], "tt0903747 S02E03", "all", fetch.clone()).unwrap();
+        assert_eq!(take(), ["https://demo.example/stream/series/tt0903747:2:3.json"]);
+        search(&list[0], "tt33764258", "all", fetch.clone()).unwrap();
+        assert_eq!(take(), ["https://demo.example/stream/movie/tt33764258.json"]);
+
+        // Said plainly when it can't work.
+        let e = format!("{:#}", search(&list[0], "Nothing Like It", "all", fetch.clone()).unwrap_err());
+        assert_eq!(e, "Demo ids: no film or show called “Nothing Like It” was found");
         let _ = std::fs::remove_dir_all(dir);
     }
 

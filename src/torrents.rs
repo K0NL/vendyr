@@ -986,8 +986,14 @@ fn cli_plugins() -> Result<(), String> {
         println!("no plugins yet: put a site description (.toml) or a script (.lua) in that folder");
     }
     for p in &plugins {
-        let cats = if p.categories.is_empty() { "all".to_string() } else { p.categories.join(", ") };
-        println!("{:<20} {:<20} {cats}", p.name, file_name(&p.path));
+        let cats = if p.by_imdb {
+            "films and shows, by title or IMDb id".to_string()
+        } else if p.categories.is_empty() {
+            "all".to_string()
+        } else {
+            p.categories.join(", ")
+        };
+        println!("{:<20} {:<24} {cats}", p.name, file_name(&p.path));
     }
     for b in &broken {
         println!("skipped: {b}");

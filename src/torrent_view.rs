@@ -113,6 +113,7 @@ fn show_links(ui: &AppWindow) {
 fn show_plugins(ui: &AppWindow, view: &View) {
     let st = view.state();
     ui.set_t_has_plugins(!st.finder.plugins.is_empty());
+    ui.set_t_by_imdb(st.finder.plugin().is_some_and(|p| p.by_imdb));
     ui.set_t_plugins(strings(st.finder.plugins.iter().map(|p| p.name.clone())));
     ui.set_t_plugin_index(st.finder.plugin_index() as i32);
     ui.set_t_cats(strings(st.finder.categories().iter().map(|c| torrents::title_case(c))));

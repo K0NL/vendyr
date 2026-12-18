@@ -122,12 +122,23 @@ Sylarys unchanged:
 
 **Torrents** on the switch swaps the middle of the window for three tabs.
 
+![The Torrents section, with a torrent's files listed](assets/screenshot-torrents.png)
+
 - **Search** runs the words in the search box through a search plugin. Vendyr
   comes with none: a plugin is a file you put in the `plugins` folder
   (**Plugins folder** opens it), either a site description (`.toml`, no code)
   or a Lua script, which runs sandboxed. They are listed again as soon as the
   folder changes. Results come with size, seeders and date, most seeders
   first.
+- **Films and shows by title.** A site description can also be for a site
+  that finds torrents by IMDb id, such as a Stremio addon. With one of those
+  chosen, type a film's name (`Dune`), an episode by name and number
+  (`Breaking Bad S01E01`, `Frieren 05`) or the id itself
+  (`tt0903747 S01E01`); Vendyr looks the title up in the catalog the plugin
+  names, then asks the site.
+- **Plugins written for VRV (REBORN MP) work unchanged.** Its
+  [plugins folder](https://github.com/K0NL/VRV-REBORN-MP/tree/main/unofficial-search-plugins-for-rqbit)
+  has descriptions for a few sites, and says how to write one.
 - **Paste instead of searching.** A magnet link, a link to a `.torrent`, an
   info hash, or the path of a `.torrent` file on this PC in the same box opens
   that torrent directly, plugin or no plugin.

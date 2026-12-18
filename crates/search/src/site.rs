@@ -51,18 +51,44 @@
 //! In `url`, {query} is the search text (URL-encoded), {category} the value
 //! of the chosen category and {page} the page number, from 1. Every request
 //! goes through VRV's fetch, over the torrents' network.
+//!
+//! A value inside a longer text: a field can be `{ from = <path or
+//! selector>, find = <pattern> }`; the pattern's first ( ) group is the
+//! value ("👤 1630 💾 28.65 GB" with find = "👤 (\\d+)" gives 1630).
+//!
+//! A site that finds torrents by IMDb id (tt0903747) instead of by text:
+//!
+//! ```toml
+//! url = "https://demo.example/stream/movie/{imdb}.json"            # a film
+//! episode_url = "https://demo.example/stream/series/{imdb}:{season}:{episode}.json"
+//! results = "streams"
+//! trackers = "sources"                    # optional: a list of trackers for the magnet
+//!
+//! [lookup]                                # how a title becomes an IMDb id
+//! url = "https://catalog.example/{kind}/search={query}.json"   # {kind}: movie or series
+//! results = "metas"
+//! id = ["imdb_id", "id"]
+//! name = "name"
+//! ```
+//!
+//! The search text may name the id itself ("tt0903747 S01E01"). Otherwise
+//! VRV looks the title up: "Breaking Bad S01E01", "Show 2x05" and "Show
+//! Season 2 05" are episodes, "Show 05" is episode 5 of season 1 unless a
+//! film is called exactly that ("Toy Story 3"), and a title alone is a film.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
+use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
+use serde::de::Error as _;
 use serde_json::Value;
 
 use crate::{Fetch, Hit, MAX_FETCHES, Plugin, Raw, encode, hit};
 
-/// One expression, or several to try in order.
+/// One path or several to try in order.
 fn many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -76,11 +102,71 @@ fn many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error>
     })
 }
 
+/// Where one field is: a path or selector, and maybe a pattern that takes
+/// the value out of the text found there.
+#[derive(Debug, Clone)]
+struct Expr {
+    at: String,
+    find: Option<Regex>,
+}
+
+impl Expr {
+    /// The value in `text`: all of it, or the pattern's first group.
+    fn take(&self, text: String) -> String {
+        let Some(re) = &self.find else { return text };
+        re.captures(&text).and_then(|c| c.get(1).or_else(|| c.get(0))).map(|m| m.as_str().trim().to_string()).unwrap_or_default()
+    }
+}
+
+/// One expression or several: "path", or { from = "path", find = "pattern" }.
+fn exprs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Expr>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Found {
+        from: String,
+        find: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum One {
+        Plain(String),
+        Found(Found),
+    }
+    // A list first: serde would also fill `Found` from a list of two.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<One>),
+        One(One),
+    }
+    let list = match OneOrMany::deserialize(d)? {
+        OneOrMany::One(o) => vec![o],
+        OneOrMany::Many(v) => v,
+    };
+    list.into_iter()
+        .map(|o| match o {
+            One::Plain(at) => Ok(Expr { at, find: None }),
+            One::Found(f) => match Regex::new(&f.find) {
+                Ok(re) => Ok(Expr { at: f.from, find: Some(re) }),
+                Err(e) => Err(D::Error::custom(format!("“{}” isn’t a pattern VRV can use ({e})", f.find))),
+            },
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Site {
     name: Option<String>,
     url: String,
+    /// A site that finds by IMDb id: the address for one episode of a show.
+    episode_url: Option<String>,
+    /// How a title becomes an IMDb id.
+    lookup: Option<Lookup>,
+    /// JSON: where a result's list of trackers is ("tracker:udp://..." or
+    /// addresses), added to a magnet VRV makes from an info hash.
+    #[serde(default, deserialize_with = "many")]
+    trackers: Vec<String>,
     pages: Option<u32>,
     per_page: Option<usize>,
     #[serde(default)]
@@ -95,42 +181,58 @@ struct Site {
     result: Fields,
 }
 
+/// A catalog search that turns a title into an IMDb id (JSON).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lookup {
+    /// With {query} and {kind} ("movie" or "series").
+    url: String,
+    #[serde(deserialize_with = "many")]
+    results: Vec<String>,
+    #[serde(deserialize_with = "many")]
+    id: Vec<String>,
+    #[serde(default, deserialize_with = "many")]
+    name: Vec<String>,
+}
+
 /// Where each field of a result is: paths (JSON) or selectors (a web page).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fields {
-    #[serde(deserialize_with = "many")]
-    name: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    link: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    infohash: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    size: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    seeds: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    leech: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    date: Vec<String>,
-    #[serde(default, deserialize_with = "many")]
-    page: Vec<String>,
+    #[serde(deserialize_with = "exprs")]
+    name: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    link: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    infohash: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    size: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    seeds: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    leech: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    date: Vec<Expr>,
+    #[serde(default, deserialize_with = "exprs")]
+    page: Vec<Expr>,
 }
 
 impl Fields {
-    fn all(&self) -> [&Vec<String>; 8] {
+    fn all(&self) -> [&Vec<Expr>; 8] {
         [&self.name, &self.link, &self.infohash, &self.size, &self.seeds, &self.leech, &self.date, &self.page]
     }
 }
 
 /// "td a @href": the element a selector finds in a row (none: the row
-/// itself), and its attribute to take (none: its text).
+/// itself), its attribute to take (none: its text), and a pattern.
 struct Pick {
     selector: Option<Selector>,
     attr: Option<String>,
+    expr: Expr,
 }
 
-fn pick(expr: &str) -> Result<Pick> {
+fn pick(e: &Expr) -> Result<Pick> {
+    let expr = e.at.as_str();
     // CSS has no "@" of its own outside quotes, where no space comes before it.
     let (css, attr) = match expr.rsplit_once('@') {
         Some((css, attr)) if css.is_empty() || css.ends_with(char::is_whitespace) => (css.trim(), Some(attr.trim().to_string())),
@@ -143,11 +245,31 @@ fn pick(expr: &str) -> Result<Pick> {
         "" => None,
         css => Some(Selector::parse(css).map_err(|e| anyhow!("“{css}” isn’t a CSS selector ({e})"))?),
     };
-    Ok(Pick { selector, attr })
+    Ok(Pick { selector, attr, expr: e.clone() })
 }
 
-fn picks(exprs: &[String]) -> Result<Vec<Pick>> {
-    exprs.iter().map(|e| pick(e)).collect()
+fn picks(exprs: &[Expr]) -> Result<Vec<Pick>> {
+    exprs.iter().map(pick).collect()
+}
+
+/// The {names} an address uses, checked against the ones it may.
+fn places(what: &str, url: &str, allowed: &[&str]) -> Result<Vec<String>> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("`{what}` has to start with https:// or http://");
+    }
+    let mut found = Vec::new();
+    let mut rest = url;
+    while let Some(a) = rest.find('{') {
+        let end = rest[a..].find('}').map(|n| a + n).ok_or_else(|| anyhow!("`{what}` has a {{ without its }}"))?;
+        let name = &rest[a + 1..end];
+        if !allowed.contains(&name) {
+            let list = allowed.iter().map(|n| format!("{{{n}}}")).collect::<Vec<_>>().join(", ");
+            bail!("`{what}` has {{{name}}}: it takes {list}");
+        }
+        found.push(name.to_string());
+        rest = &rest[end + 1..];
+    }
+    Ok(found)
 }
 
 /// Reads a description and checks it, so a mistake is said when VRV lists
@@ -161,20 +283,28 @@ fn load(path: &Path) -> Result<Site> {
             None => anyhow!("{}", e.message()),
         }
     })?;
-    if !(site.url.starts_with("https://") || site.url.starts_with("http://")) {
-        bail!("`url` has to start with https:// or http://");
+    let found = places("url", &site.url, &["query", "category", "page", "imdb"])?;
+    let by_id = found.iter().any(|n| n == "imdb");
+    if !found.iter().any(|n| n == "query") && !by_id {
+        bail!("`url` needs {{query}} where the search text goes (or {{imdb}} for a site that finds by IMDb id)");
     }
-    let mut rest = site.url.as_str();
-    while let Some(a) = rest.find('{') {
-        let end = rest[a..].find('}').map(|n| a + n).ok_or_else(|| anyhow!("`url` has a {{ without its }}"))?;
-        let name = &rest[a + 1..end];
-        if !matches!(name, "query" | "category" | "page") {
-            bail!("`url` has {{{name}}}: it takes {{query}}, {{category}} and {{page}}");
+    if let Some(ep) = &site.episode_url {
+        let found = places("episode_url", ep, &["imdb", "season", "episode", "category"])?;
+        if !found.iter().any(|n| n == "imdb") {
+            bail!("`episode_url` needs {{imdb}}");
         }
-        rest = &rest[end + 1..];
     }
-    if !site.url.contains("{query}") {
-        bail!("`url` needs {{query}} where the search text goes");
+    if let Some(l) = &site.lookup {
+        let found = places("[lookup] url", &l.url, &["query", "kind"])?;
+        if !found.iter().any(|n| n == "query") {
+            bail!("[lookup] `url` needs {{query}}");
+        }
+        if !by_id && site.episode_url.is_none() {
+            bail!("[lookup] is for a site whose `url` has {{imdb}}");
+        }
+    }
+    if !site.trackers.is_empty() && site.rows.is_some() {
+        bail!("`trackers` is for a site that answers in JSON");
     }
     match (&site.rows, site.results.is_empty()) {
         (Some(_), false) => bail!("it has both `rows` (for a web page) and `results` (for JSON): it takes one"),
@@ -198,18 +328,25 @@ pub(crate) fn describe(path: &Path) -> Result<Plugin> {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let site = load(path).with_context(|| format!("{file} isn’t a site description VRV can use"))?;
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let by_imdb = site.url.contains("{imdb}") || site.episode_url.is_some();
     let name = site.name.filter(|n| !n.trim().is_empty()).unwrap_or(stem);
-    Ok(Plugin { path: path.to_path_buf(), name, categories: site.categories.keys().cloned().collect() })
+    Ok(Plugin { path: path.to_path_buf(), name, categories: site.categories.keys().cloned().collect(), by_imdb })
 }
 
 /// Searches the site a description is of.
 pub(crate) fn search(plugin: &Plugin, query: &str, category: &str, fetch: Fetch) -> Result<Vec<Hit>> {
     let site = load(&plugin.path).with_context(|| format!("{} can’t be used", plugin.name))?;
     let cat = site.categories.get(category).or_else(|| site.categories.get("all")).cloned().unwrap_or_default();
-    let pages = if site.url.contains("{page}") { site.pages.unwrap_or(2).clamp(1, MAX_FETCHES) } else { 1 };
+    // A site that finds by IMDb id: the address for the film or the episode.
+    let address = if site.url.contains("{imdb}") || site.episode_url.is_some() {
+        by_id(&site, &plugin.name, query, &fetch)?
+    } else {
+        site.url.clone()
+    };
+    let pages = if address.contains("{page}") { site.pages.unwrap_or(2).clamp(1, MAX_FETCHES - 2) } else { 1 };
     let mut hits = Vec::new();
     for page in 1..=pages {
-        let url = site.url.replace("{query}", &encode(query)).replace("{category}", &cat).replace("{page}", &page.to_string());
+        let url = address.replace("{query}", &encode(query)).replace("{category}", &cat).replace("{page}", &page.to_string());
         let body = fetch(&url).with_context(|| format!("{} didn’t answer", plugin.name))?;
         let (found, seen) = match &site.rows {
             Some(rows) => from_page(&site, rows, &url, &body)?,
@@ -274,8 +411,30 @@ fn filled(item: &Value, template: &str) -> String {
 }
 
 /// A field of one result: the first of its expressions that has text.
-fn field(item: &Value, exprs: &[String]) -> String {
-    exprs.iter().map(|e| if e.contains('{') { filled(item, e) } else { text(at(item, e)) }).find(|v| !v.is_empty()).unwrap_or_default()
+fn field(item: &Value, exprs: &[Expr]) -> String {
+    exprs
+        .iter()
+        .map(|e| e.take(if e.at.contains('{') { filled(item, &e.at) } else { text(at(item, &e.at)) }))
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+}
+
+/// A result's trackers: "tracker:udp://..." items or plain addresses; the
+/// rest ("dht:<hash>") is left out.
+fn trackers(item: &Value, paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let Some(Value::Array(list)) = at(item, p) else { continue };
+        for v in list {
+            let Value::String(s) = v else { continue };
+            let t = s.trim().strip_prefix("tracker:").unwrap_or(s.trim());
+            let ok = ["udp://", "http://", "https://", "wss://"].iter().any(|s| t.starts_with(s));
+            if ok && !out.iter().any(|o| o == t) {
+                out.push(t.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// The results in a JSON answer, and how many the answer listed.
@@ -310,10 +469,139 @@ fn from_json(site: &Site, name: &str, body: &str) -> Result<(Vec<Hit>, usize)> {
                 leech: field(item, &f.leech),
                 date: field(item, &f.date),
                 page: field(item, &f.page),
+                trackers: trackers(item, &site.trackers),
             })
         })
         .collect();
     Ok((hits, list.len()))
+}
+
+// --------------------------------------------------------------- IMDb ids
+
+/// What a search asks for when a site finds by IMDb id.
+#[derive(Debug, Default, PartialEq)]
+struct Wanted {
+    /// "tt0903747", when the search names it.
+    imdb: Option<String>,
+    /// The title without the id and the episode words.
+    title: String,
+    season: Option<u32>,
+    episode: Option<u32>,
+    /// The episode was a bare number at the end ("Show 05"), which may
+    /// also be part of a film's name ("Toy Story 3").
+    bare: bool,
+}
+
+fn re(p: &str) -> Regex {
+    Regex::new(p).expect("a pattern of VRV's own")
+}
+
+/// "Breaking Bad S01E01", "tt0903747 1x01", "Show Season 2 05", "Show 05".
+fn wanted(query: &str) -> Wanted {
+    /// Takes what the pattern finds out of `rest`; its groups as numbers.
+    fn cut(rest: &mut String, pattern: &str) -> Option<Vec<Option<u32>>> {
+        let r = re(pattern);
+        let c = r.captures(rest)?;
+        let nums = (1..c.len()).map(|i| c.get(i).and_then(|m| m.as_str().parse().ok())).collect();
+        let span = c.get(0)?.range();
+        rest.replace_range(span, " ");
+        Some(nums)
+    }
+    let mut w = Wanted::default();
+    let mut rest = format!(" {} ", query.trim());
+    if let Some(m) = re(r"(?i)\btt\d{5,10}\b").find(&rest) {
+        w.imdb = Some(m.as_str().to_lowercase());
+        rest.replace_range(m.range(), " ");
+    }
+    if let Some(n) = cut(&mut rest, r"(?i)\bS(\d{1,2})\s*E(\d{1,4})\b").or_else(|| cut(&mut rest, r"(?i)\b(\d{1,2})x(\d{1,4})\b")) {
+        (w.season, w.episode) = (n[0], n[1]);
+    } else {
+        // "2nd Season 05" before "Season 05".
+        w.season = cut(&mut rest, r"(?i)\bS(\d{1,2})\b")
+            .or_else(|| cut(&mut rest, r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b"))
+            .or_else(|| cut(&mut rest, r"(?i)\bseason\s*(\d{1,2})\b"))
+            .and_then(|n| n[0]);
+        w.episode = cut(&mut rest, r"(?i)\b(?:episode|ep|e)\s*(\d{1,4})\b").and_then(|n| n[0]);
+        if w.episode.is_none() {
+            w.episode = cut(&mut rest, r"\s(\d{1,3})\s*$").and_then(|n| n[0]);
+            w.bare = w.episode.is_some();
+        }
+    }
+    w.title = rest.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(|c: char| c == '-' || c == ':' || c.is_whitespace()).to_string();
+    w
+}
+
+/// Letters and digits only, lower case: names compared loosely.
+fn loose(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The first result of a catalog search for `title` among films ("movie")
+/// or shows ("series"): its IMDb id and its name.
+fn look_up(l: &Lookup, site: &str, kind: &str, title: &str, fetch: &Fetch) -> Result<Option<(String, String)>> {
+    let url = l.url.replace("{query}", &encode(title)).replace("{kind}", kind);
+    let body = fetch(&url).with_context(|| format!("{site}: the title lookup didn’t answer"))?;
+    let data: Value = serde_json::from_str(&body).map_err(|e| anyhow!("{site}: the title lookup didn’t send JSON ({e})"))?;
+    let Some(list) = l.results.iter().find_map(|p| at(&data, p).and_then(Value::as_array)) else { return Ok(None) };
+    let id_re = re(r"^tt\d{5,10}$");
+    for item in list {
+        let id = l.id.iter().map(|p| text(at(item, p))).find(|v| id_re.is_match(v));
+        if let Some(id) = id {
+            let name = l.name.iter().map(|p| text(at(item, p))).find(|v| !v.is_empty()).unwrap_or_default();
+            return Ok(Some((id, name)));
+        }
+    }
+    Ok(None)
+}
+
+/// The address to ask, with the IMDb id (and season and episode) in it.
+fn by_id(site: &Site, name: &str, query: &str, fetch: &Fetch) -> Result<String> {
+    let w = wanted(query);
+    let film = site.url.contains("{imdb}").then_some(site.url.as_str());
+    let episode = site.episode_url.as_deref();
+    let (imdb, series) = match &w.imdb {
+        // The id is in the search: an episode when one is named.
+        Some(id) => (id.clone(), w.episode.is_some()),
+        None => {
+            let Some(l) = &site.lookup else {
+                bail!("{name} finds torrents by IMDb id: search for one, like “tt0903747 S01E01”");
+            };
+            if w.title.is_empty() {
+                bail!("{name}: search for a title, or an IMDb id like tt0903747");
+            }
+            let found = if w.episode.is_some() && !w.bare {
+                look_up(l, name, "series", &w.title, fetch)?.map(|(id, _)| (id, true))
+            } else if w.bare {
+                // "Toy Story 3" is a film; "Frieren 05" is episode 5.
+                let whole = query.trim();
+                match look_up(l, name, "movie", whole, fetch)? {
+                    Some((id, n)) if loose(&n) == loose(whole) => Some((id, false)),
+                    _ => look_up(l, name, "series", &w.title, fetch)?.map(|(id, _)| (id, true)),
+                }
+            } else {
+                // A title alone: a film, unless only a show is called that.
+                let movie = look_up(l, name, "movie", &w.title, fetch)?;
+                match &movie {
+                    Some((id, n)) if loose(n) == loose(&w.title) => Some((id.clone(), false)),
+                    _ => match look_up(l, name, "series", &w.title, fetch)? {
+                        Some((id, n)) if loose(&n) == loose(&w.title) => Some((id, true)),
+                        _ => movie.map(|(id, _)| (id, false)),
+                    },
+                }
+            };
+            found.ok_or_else(|| anyhow!("{name}: no film or show called “{}” was found", w.title))?
+        }
+    };
+    if series {
+        let Some(ep) = episode else { bail!("{name} has no address for episodes (`episode_url`)") };
+        let Some(e) = w.episode else {
+            bail!("{name} finds a show’s torrents by episode: add one, like “{} S01E01”", if w.title.is_empty() { imdb.as_str() } else { w.title.as_str() })
+        };
+        Ok(ep.replace("{imdb}", &imdb).replace("{season}", &w.season.unwrap_or(1).to_string()).replace("{episode}", &e.to_string()))
+    } else {
+        let Some(url) = film else { bail!("{name} only finds episodes: add one, like “S01E01”") };
+        Ok(url.replace("{imdb}", &imdb))
+    }
 }
 
 // -------------------------------------------------------------- web page
@@ -331,10 +619,10 @@ fn cell(row: ElementRef, picks: &[Pick]) -> String {
             None => Some(row),
         };
         let Some(el) = el else { continue };
-        let v = match &p.attr {
+        let v = p.expr.take(match &p.attr {
             Some(a) => el.attr(a).unwrap_or_default().trim().to_string(),
             None => text_of(el),
-        };
+        });
         if !v.is_empty() {
             return v;
         }
@@ -383,8 +671,45 @@ fn from_page(site: &Site, rows: &str, url: &str, body: &str) -> Result<(Vec<Hit>
                 leech: cell(row, &leech),
                 date: cell(row, &date),
                 page: absolute(url, &cell(row, &page)),
+                trackers: Vec::new(),
             })
         })
         .collect();
     Ok((hits, seen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(q: &str) -> (Option<String>, String, Option<u32>, Option<u32>, bool) {
+        let x = wanted(q);
+        (x.imdb, x.title, x.season, x.episode, x.bare)
+    }
+
+    #[test]
+    fn search_words_for_an_imdb_site() {
+        assert_eq!(w("Breaking Bad S01E01"), (None, "Breaking Bad".into(), Some(1), Some(1), false));
+        assert_eq!(w("breaking bad s2e10"), (None, "breaking bad".into(), Some(2), Some(10), false));
+        assert_eq!(w("tt0903747 S01E01"), (Some("tt0903747".into()), "".into(), Some(1), Some(1), false));
+        assert_eq!(w("TT33764258"), (Some("tt33764258".into()), "".into(), None, None, false));
+        assert_eq!(w("Show 2x05"), (None, "Show".into(), Some(2), Some(5), false));
+        assert_eq!(w("Sousou no Frieren 05"), (None, "Sousou no Frieren".into(), None, Some(5), true));
+        assert_eq!(w("Sousou no Frieren Season 2 05"), (None, "Sousou no Frieren".into(), Some(2), Some(5), true));
+        assert_eq!(w("Sousou no Frieren 2nd Season 05"), (None, "Sousou no Frieren".into(), Some(2), Some(5), true));
+        assert_eq!(w("Show S2 Episode 7"), (None, "Show".into(), Some(2), Some(7), false));
+        assert_eq!(w("Toy Story 3"), (None, "Toy Story".into(), None, Some(3), true));
+        assert_eq!(w("Blade Runner 2049"), (None, "Blade Runner 2049".into(), None, None, false));
+        assert_eq!(w("Dune"), (None, "Dune".into(), None, None, false));
+        assert_eq!(w("1920x1080 Show"), (None, "1920x1080 Show".into(), None, None, false));
+    }
+
+    #[test]
+    fn a_pattern_takes_its_first_group() {
+        let e = Expr { at: "title".into(), find: Some(Regex::new(r"👤 (\d+)").unwrap()) };
+        assert_eq!(e.take("Name\n👤 1630 💾 28.65 GB ⚙ EXT".into()), "1630");
+        assert_eq!(e.take("no seeders here".into()), "");
+        let whole = Expr { at: "x".into(), find: Some(Regex::new(r"\d+ GB").unwrap()) };
+        assert_eq!(whole.take("💾 91 GB".into()), "91 GB");
+    }
 }
